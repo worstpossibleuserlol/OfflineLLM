@@ -462,7 +462,8 @@ class OfflineLLMNativeModule(
     if (!directory.exists() && !directory.mkdirs()) {
       throw IllegalStateException("Could not create app-private attachment storage.")
     }
-    val destination = File(directory, UUID.randomUUID().toString() + "_" + safeName)
+    val attachmentId = UUID.randomUUID().toString()
+    val destination = File(directory, attachmentId + "_" + safeName)
     val input = appContext.contentResolver.openInputStream(uri)
       ?: throw IllegalStateException("Android could not open the selected attachment.")
     try {
@@ -492,7 +493,7 @@ class OfflineLLMNativeModule(
       val finalSize = destination.length()
       if (finalSize <= 0L) throw IllegalArgumentException("The selected attachment is empty.")
       val result = Arguments.createMap()
-      result.putString("id", destination.name.substringBefore('_'))
+      result.putString("id", attachmentId)
       result.putString("kind", expectedKind)
       result.putString("name", safeName)
       result.putString("mimeType", detectedMime)
