@@ -62,7 +62,7 @@ export class VoiceRuntimeRegistry {
   register(adapter: VoiceEngineAdapter): void {
     const descriptor = normalizeDescriptor(adapter.descriptor);
     if (this.adapters.has(descriptor.id)) {
-      throw new Error(\`Voice engine "\${descriptor.id}" is already registered.\`);
+      throw new Error('Voice engine "' + descriptor.id + '" is already registered.');
     }
     if (descriptor.capability === 'speech-to-text' && !adapter.transcribe) {
       throw new Error('Speech-to-text adapters must implement transcribe().');

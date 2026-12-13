@@ -34,7 +34,7 @@ export type ModelFilePort = {
 export type ModelRemovalOptions = { deleteFile?: boolean };
 
 function makeId(): string {
-  return \`model-\${Date.now()}-\${Math.random().toString(36).slice(2, 10)}\`;
+  return 'model-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
 }
 
 function assertFileUri(uri: string): string {
@@ -151,7 +151,7 @@ export class ModelLibrary {
       throw new Error('This model file is already registered.');
     }
     if (existing.length >= MAX_LIBRARY_MODELS) {
-      throw new Error(\`The model library is limited to \${MAX_LIBRARY_MODELS} assets.\`);
+      throw new Error('The model library is limited to ' + MAX_LIBRARY_MODELS + ' assets.');
     }
 
     let sha256: string | null = null;
