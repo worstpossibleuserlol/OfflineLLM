@@ -145,3 +145,14 @@ test('model fit advisor reports unknown rather than guessing without memory data
   assert.equal(fit.status, 'unknown');
   assert.equal(fit.availableMemoryBytes, null);
 });
+
+test('model loading is blocked when free RAM does not clear the Android reserve', () => {
+  const plan = buildDeviceTuningPlan({
+    ...baseFacts,
+    availableMemoryMB: 1000,
+    gpuName: 'Mali-G610',
+  }, { ...DEFAULT_DEVICE_PERFORMANCE_SETTINGS });
+  assert.ok(plan.usableMemoryMB < 512);
+  assert.equal(plan.canLoadModel, false);
+  assert.match(plan.loadBlockReason, /memory reserve/i);
+});
