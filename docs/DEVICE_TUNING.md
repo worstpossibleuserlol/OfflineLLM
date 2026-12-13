@@ -1,74 +1,73 @@
 # Android device tuning and inference settings
 
-## Purpose
+## Goals
 
-Different mobile SoCs expose different llama.cpp backends and have different memory/thermal limits. OfflineLLM separates **GPU identity**, **backend availability**, and **runtime resource headroom**. A GPU brand string alone never enables offload.
+OfflineLLM uses separate tuning profiles for **Mali**, **Adreno**, Xclipse, and unknown GPUs. The profile selects safe llama.cpp engine parameters; it does not claim a GPU backend exists just because Android reports a vendor string.
 
-## Detection and safe backend policy
+The Android host supplies hardware/resource facts. `DeviceTuningService` separately asks llama.rn for its compiled backend inventory and combines that inventory with saved preferences.
 
-The host provides device facts (manufacturer, model, GPU name, CPU cores, total/available RAM, Android API level and thermal status). `DeviceTuningService` obtains the actual compiled backend inventory from `llama.rn.getBackendDevicesInfo()` and combines it with saved settings.
+## GPU-family policy
 
-| GPU family | Eligible backend | Policy |
+| Device family | Eligible backend | Current policy |
 |---|---|---|
-| Qualcomm Adreno 700+ | OpenCL | Eligible only when llama.rn reports the matching Adreno OpenCL device |
-| ARM Mali | Vulkan | Eligible only when a custom native build reports the matching Mali Vulkan device |
-| Samsung Xclipse | Not configured | CPU fallback until an explicitly tested backend profile exists |
-| Unknown GPU | Not configured | CPU fallback |
+| Qualcomm Adreno 700+ | OpenCL | Eligible only when llama.rn reports a matching Adreno OpenCL device |
+| ARM Mali | Vulkan | Eligible only when a custom native build reports a matching Mali Vulkan device |
+| Samsung Xclipse | Not enabled | CPU fallback until a tested native backend profile exists |
+| Unknown GPU | Not enabled | CPU fallback |
 
-The pinned llama.rn Android documentation describes tested OpenCL acceleration on Qualcomm Adreno 700+ devices. Its Android build configuration currently creates CPU/OpenCL/Hexagon variants; it does not ship a ready-made Mali Vulkan variant. A Mali phone therefore receives a conservative CPU profile with the current native package.
+Mali and Adreno are not interchangeable. A Mali device is never routed to Adreno OpenCL or Qualcomm Hexagon. The pinned llama.rn Android package does not ship a ready-made Mali Vulkan variant, so Mali currently uses its tuned CPU profile unless a custom Vulkan package is installed.
 
-A Vulkan-capable llama.cpp build is a separate native-engine task. Merely enabling a JavaScript setting cannot add a missing Vulkan library, driver, or CMake backend.
+## Memory and overload protection
 
-## Workload controls
+- Keep 768 MB reserved for Android and other applications by default. The setting is configurable from 256 to 4096 MB.
+- Calculate usable memory as reported free RAM minus the configured reserve.
+- Reduce context, batch, and micro-batch using the remaining usable memory.
+- Block model loading after an Android low-memory callback, below 512 MB reported free RAM, or critical thermal status.
+- Keep one parallel sequence on mobile.
+- Keep GPU offload disabled by default.
+- GPU offload requires explicit opt-in, a matching native backend, at least 3 GB reported free RAM by default, at least 1 GB remaining after the reserve, and a known thermal status of none/light.
+- Cap requested GPU layers at 16 for Adreno and 8 for Mali in this initial mobile policy. These are ceilings, not a guarantee a model fits.
+- Memory mapping stays enabled; memory locking stays disabled.
+- F16 KV cache is the default; Q8_0 is an optional memory tradeoff.
+- Automatic low-memory tensor buffers are enabled on constrained devices.
 
-The device planner bounds:
+`assessModelFit()` estimates model-file size + K/V cache + compute reserve against available RAM after a safety reserve. It is a sizing hint only; mmap residency, model architecture, tensor placement, GPU allocation, driver behavior, and native work buffers can change peak memory.
 
-- Context length using available RAM first, total RAM as a fallback.
-- Prompt batch and micro-batch sizes.
-- CPU threads, leaving at least one core unused where possible.
-- Parallel sequences to one by default.
-- Maximum generated tokens.
-- Memory-saving tensor buffers on constrained devices.
-- GPU opt-in based on backend detection, at least 2.4 GB reported free memory, and low thermal pressure.
-
-GPU offload remains disabled unless the user explicitly opts in and a matching backend is reported. The configured GPU layer count is a requested limit, not a proof that a model fits in GPU memory. Model architecture, tensor placement, driver allocation and model size can still change memory use.
-
-Flash attention remains off by default and is only passed to llama.cpp when GPU offload is active and the setting is enabled. F16 KV cache is the default; Q8_0 is an opt-in memory tradeoff. Memory mapping is on by default; memory locking is off.
-
-## Performance presets
+## Performance and power modes
 
 | Setting | Battery | Balanced | Performance |
 |---|---:|---:|---:|
-| Context upper cap | 2K | 4K | 8K |
-| Batch upper cap | 64 | 128 | 256 |
-| CPU thread cap | 2 | 4 | 6 |
+| Context ceiling | 2K | 4K | 8K |
+| Batch ceiling | 64 | 128 | 256 |
+| CPU thread ceiling | 2 | 4 | 6 |
 | Parallel sequences | 1 | 1 | 1 |
-| Output upper limit | 256 | Saved limit, default 512 | Saved limit, default 512 |
+| Default max output | 256 | 512 | 512 |
 
-These are limits, not guaranteed throughput targets. The available-RAM guard may lower them further. Selecting Performance does not force context to 8K; the preferred context setting and actual memory headroom remain in effect.
+These values are ceilings, not measured throughput. RAM and thermal limits can reduce them further.
 
-## Thermal and memory guard
+When Android power saver is enabled, or battery reaches 20% while not charging, the planner automatically selects Battery limits if `autoBatteryMode` is enabled.
 
-The app host should provide Android thermal status and available memory. The Android Thermal API exposes status callbacks; ActivityManager memory information and low-memory callbacks can provide memory-pressure signals.
+Thermal status 2 or above lowers output length. Status 3 or above also lowers context, batch, micro-batch, and CPU thread limits. Critical thermal status (4+) blocks model loading and the runtime guard stops active generation.
 
-`assessRuntimeSafety()` produces an assessment:
-- Caution: reduce response length under moderate thermal pressure or low free RAM.
-- High: block new generation under severe thermal pressure.
-- Critical: block new generation and stop an active completion for critical thermal or very low-memory conditions.
+## Advanced settings
 
-The guard does not read sensors itself. A native Android bridge is still required to provide timely updates.
+`DeviceSettingsStore` persists performance mode, preferred context/batch/micro-batch, CPU threads, GPU opt-in/layers, flash attention, output cap, memory buffers, mmap/mlock, KV cache type, memory reserve, GPU free-memory threshold, thermal-signal requirement, and automatic Battery mode.
 
-## Host integration checklist
+`GenerationSettingsStore` separately persists temperature, top-p, top-k, repetition penalty, stop sequences, thinking-mode request, and output-token preference. Normalization clamps invalid imported or manually entered values before they reach llama.cpp.
 
-1. Obtain CPU/GPU names, CPU core count, RAM totals/availability, and Android API level from Android APIs or a tested device-info module.
-2. Obtain thermal status from Android's thermal service on supported API levels.
-3. Forward `onTrimMemory` / `onLowMemory` notifications to the JavaScript controller.
-4. Call `DeviceTuningService.createPlan()` before loading a model.
-5. Load with `LlamaEngine.loadModelForDevice()`.
-6. Apply fresh `assessRuntimeSafety()` results while the model is loaded.
-7. Log the actual runtime `gpu`, `devices`, and `reasonNoGPU` fields. Never report GPU acceleration from the requested settings alone.
-8. Run repeated benchmarks across model sizes, quantizations, context lengths, thermal states, and devices before changing defaults.
+## Host integration contract
 
-## Known limitation
+The Android host must provide:
+1. GPU name, CPU core count, total and available RAM, and Android API level.
+2. Thermal status through Android's thermal service.
+3. Power saver, battery percentage, and charging state.
+4. Low-memory / trim-memory callbacks.
+5. A call to `DeviceTuningService.createPlan()` before model load.
+6. Respect for `canLoadModel` and `loadBlockReason`; use `LlamaEngine.loadModelForDevice()`.
+7. Live runtime reporting from `getRuntimeDetails()`. Display actual `gpuActive` and `gpuDevices`, never the requested backend alone.
 
-The JavaScript tuning layer is implemented and type-checked, but no Android native host bridge, Mali Vulkan build, or real-device performance benchmark has been committed yet.
+The host must refresh the safety assessment when memory or thermal signals change, and remove Android event listeners when their owning component is destroyed.
+
+## Current implementation boundary
+
+The device-policy, preference-storage, model-fit, and validation-test code are in this repository. A complete Android host, native hardware/thermal/battery bridge, custom Mali Vulkan build, APK, and physical-device benchmark data are not included or claimed.
