@@ -14,6 +14,10 @@ export type {
   ThermalStatus,
 } from './DeviceTuning';
 export { DeviceTuningService } from './DeviceTuningService';
-export type { HostDeviceFacts } from './DeviceTuningService';
+export type {
+  DeviceModelPreflight,
+  DeviceModelPreflightOptions,
+  HostDeviceFacts,
+} from './DeviceTuningService';
 export { assessRuntimeSafety } from './RuntimeSafety';
 export type { RuntimeSafetyAssessment, RuntimeSafetySnapshot } from './RuntimeSafety';
