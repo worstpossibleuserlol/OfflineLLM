@@ -22,14 +22,14 @@ import type { ChatMessage, LoadedModelInfo } from './src/engine';
 import { LocalModelRegistry } from './src/models';
 import type { LocalModelRecord } from './src/models';
 import { ConversationStore } from './src/chat';
-import type { ConversationMessage, ConversationSummary } from './src/chat';
+import type { ConversationAttachment, ConversationMessage, ConversationSummary } from './src/chat';
 import { DeviceTuningService } from './src/device';
 import type { DevicePerformanceSettings, ThermalStatus } from './src/device';
 import { GenerationSettingsStore, toGenerateOptions } from './src/settings';
 import type { GenerationSettings } from './src/settings';
 import { SecureBackupService } from './src/security';
 import { OfflineLLMNative } from './src/native/OfflineLLMNative';
-import type { AndroidHardwareInfo } from './src/native/OfflineLLMNative';
+import type { AndroidHardwareInfo, ImportedAttachment } from './src/native/OfflineLLMNative';
 import { WebSearch, formatWebSearchContext } from './src/web';
 import type { WebSearchResult } from './src/web';
 import { DeviceBenchmarkRunner, selectBenchmarkModel } from './src/benchmark';
@@ -134,6 +134,10 @@ export default function App() {
   const [loadedModel, setLoadedModel] = useState<LoadedModelInfo | null>(null);
   const [hardware, setHardware] = useState<AndroidHardwareInfo | null>(null);
   const [prompt, setPrompt] = useState('');
+  const [attachments, setAttachments] = useState<ConversationAttachment[]>([]);
+  const [multimodalEnabled, setMultimodalEnabled] = useState(false);
+  const [multimodalSupport, setMultimodalSupport] = useState<{ vision: boolean; audio: boolean } | null>(null);
+  const [projectorName, setProjectorName] = useState<string | null>(null);
   const [streamingText, setStreamingText] = useState('');
   const [webEnabled, setWebEnabled] = useState(false);
   const [webStatus, setWebStatus] = useState('');
@@ -272,6 +276,9 @@ export default function App() {
       );
       const info = engine.getLoadedModelInfo();
       setLoadedModel(info);
+      setMultimodalEnabled(false);
+      setMultimodalSupport(null);
+      setProjectorName(null);
       if (conversationId && info) {
         await conversationStore.setModelName(conversationId, info.modelName);
         await refreshChats();
@@ -294,6 +301,7 @@ export default function App() {
       });
       setConversationId(created.id);
       setMessages([]);
+      setAttachments([]);
       setWebSources([]);
       setStreamingText('');
       await refreshChats();
@@ -311,6 +319,7 @@ export default function App() {
       if (engine.getEngineStatus().modelLoaded) await engine.clearConversationCache(true);
       setConversationId(id);
       setMessages(selected.messages);
+      setAttachments([]);
       setWebSources([]);
       setStreamingText('');
       setShowChatList(false);
