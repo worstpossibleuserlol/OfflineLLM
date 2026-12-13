@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -146,6 +146,7 @@ export default function App() {
   const [generationSettings, setGenerationSettings] = useState<GenerationSettings | null>(null);
   const [deviceSettings, setDeviceSettings] = useState<DevicePerformanceSettings | null>(null);
   const [showChatList, setShowChatList] = useState(false);
+  const stopRequested = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -334,6 +335,7 @@ export default function App() {
 
     setBusy(true);
     setGenerating(true);
+    stopRequested.current = false;
     setPrompt('');
     setStreamingText('');
     setWebSources([]);
@@ -359,6 +361,8 @@ export default function App() {
           setWebStatus('Web search unavailable; continuing with the local model. ' + errorText(error));
         }
       }
+
+      if (stopRequested.current) throw new Error('Generation cancelled before model inference.');
 
       const engineMessages: ChatMessage[] = [
         { role: 'system', content: SYSTEM_PROMPT },
@@ -404,6 +408,7 @@ export default function App() {
       Alert.alert('Generation failed', errorText(error));
     } finally {
       setGenerating(false);
+      stopRequested.current = false;
       setBusy(false);
     }
   }
@@ -695,6 +700,7 @@ export default function App() {
               <Pressable
                 accessibilityRole="button"
                 onPress={() => {
+                  stopRequested.current = true;
                   void engine.stopGeneration().then(() => setStatus('Generation stop requested.'));
                 }}
                 style={[styles.sendButton, styles.stopButton]}>
