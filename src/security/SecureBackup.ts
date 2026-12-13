@@ -21,7 +21,7 @@ export class SecureBackupService {
 
   async exportEncrypted(passphrase: string): Promise<void> {
     this.assertPassphrase(passphrase);
-    const plaintext = await this.conversations.exportBackup();
+    const plaintext = await this.conversations.createPortableBackupPayloadForEncryption();
     const encrypted = await OfflineLLMNative.encryptBackup(plaintext, passphrase);
     await OfflineLLMNative.saveEncryptedBackup(encrypted);
   }
@@ -30,6 +30,6 @@ export class SecureBackupService {
     this.assertPassphrase(passphrase);
     const encrypted = await OfflineLLMNative.pickEncryptedBackup();
     const plaintext = await OfflineLLMNative.decryptBackup(encrypted, passphrase);
-    return this.conversations.importBackup(plaintext, 'merge');
+    return this.conversations.restorePortableBackupPayloadAfterDecryption(plaintext, 'merge');
   }
 }
