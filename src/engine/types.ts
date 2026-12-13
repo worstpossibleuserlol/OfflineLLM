@@ -9,6 +9,7 @@ import type {
 export type ChatRole = 'system' | 'user' | 'assistant';
 export type ChatMessage = { role: ChatRole; content: string };
 export type EngineState = 'idle' | 'loading' | 'ready' | 'generating' | 'error';
+export type KVCacheDataType = 'f16' | 'q8_0';
 
 export type EngineConfig = {
   contextSize: number;
@@ -21,8 +22,8 @@ export type EngineConfig = {
   useMlock: boolean;
   noExtraBufferTypes: boolean;
   flashAttention: boolean;
-  cacheTypeK: string;
-  cacheTypeV: string;
+  cacheTypeK: KVCacheDataType;
+  cacheTypeV: KVCacheDataType;
   maxOutputTokens: number;
 };
 
