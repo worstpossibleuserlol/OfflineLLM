@@ -3,6 +3,7 @@ import { DEFAULT_DEVICE_PERFORMANCE_SETTINGS } from '../device/DeviceTuning';
 import type { DevicePerformanceSettings, PerformanceMode } from '../device/DeviceTuning';
 
 const SETTINGS_KEY = '@offlinellm/device-settings/v2';
+const LEGACY_SETTINGS_KEY = '@offlinellm/device-settings/v1';
 
 function boundedInteger(value: unknown, fallback: number, min: number, max: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -44,15 +45,28 @@ function normalizeSettings(value: unknown): DevicePerformanceSettings {
   };
 }
 
-/** Serializes writes so two quick settings changes cannot overwrite each other. */
+/** Reads v2 preferences and migrates old v1 preferences without losing user choices. */
 export class DeviceSettingsStore {
   private writeQueue: Promise<void> = Promise.resolve();
 
   async get(): Promise<DevicePerformanceSettings> {
-    const raw = await AsyncStorage.getItem(SETTINGS_KEY);
-    if (!raw) return { ...DEFAULT_DEVICE_PERFORMANCE_SETTINGS };
+    const currentRaw = await AsyncStorage.getItem(SETTINGS_KEY);
+    if (currentRaw) {
+      try {
+        return normalizeSettings(JSON.parse(currentRaw));
+      } catch {
+        return { ...DEFAULT_DEVICE_PERFORMANCE_SETTINGS };
+      }
+    }
+
+    const legacyRaw = await AsyncStorage.getItem(LEGACY_SETTINGS_KEY);
+    if (!legacyRaw) return { ...DEFAULT_DEVICE_PERFORMANCE_SETTINGS };
+
     try {
-      return normalizeSettings(JSON.parse(raw));
+      const migrated = normalizeSettings(JSON.parse(legacyRaw));
+      await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(migrated));
+      await AsyncStorage.removeItem(LEGACY_SETTINGS_KEY);
+      return migrated;
     } catch {
       return { ...DEFAULT_DEVICE_PERFORMANCE_SETTINGS };
     }
@@ -77,6 +91,7 @@ export class DeviceSettingsStore {
     const operation = this.writeQueue.then(async () => {
       const defaults = { ...DEFAULT_DEVICE_PERFORMANCE_SETTINGS };
       await AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(defaults));
+      await AsyncStorage.removeItem(LEGACY_SETTINGS_KEY);
       return defaults;
     });
     this.writeQueue = operation.then(() => undefined, () => undefined);
