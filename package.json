@@ -1,0 +1,24 @@
+{
+  "name": "offline-llm",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OfflineLLM on-device GGUF inference core for React Native and Android",
+  "main": "src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@react-native-async-storage/async-storage": "2.2.0",
+    "llama.rn": "0.13.0",
+    "react": "19.2.3",
+    "react-native": "0.87.1"
+  },
+  "devDependencies": {
+    "@react-native/typescript-config": "0.87.1",
+    "typescript": "5.9.3"
+  },
+  "engines": {
+    "node": ">=22.21.0"
+  },
+  "packageManager": "yarn@1.22.22"
+}
