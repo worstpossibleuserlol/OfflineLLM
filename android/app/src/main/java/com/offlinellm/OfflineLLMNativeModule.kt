@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.MediaMetadataRetriever
 import android.database.Cursor
 import android.net.Uri
 import android.opengl.EGL14
@@ -447,6 +448,20 @@ class OfflineLLMNativeModule(
       throw IllegalArgumentException(
         "This build reads text and source-code files only. PDF and Office documents are not supported yet.",
       )
+    }
+
+    if (expectedKind == "video") {
+      val retriever = MediaMetadataRetriever()
+      try {
+        retriever.setDataSource(appContext, uri)
+        val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+          ?: throw IllegalArgumentException("Could not read the selected video's duration.")
+        if (durationMs > 15_000L) {
+          throw IllegalArgumentException("Videos must be 15 seconds or shorter to protect mobile memory and context limits.")
+        }
+      } finally {
+        retriever.release()
+      }
     }
 
     val maximumBytes = when (expectedKind) {
