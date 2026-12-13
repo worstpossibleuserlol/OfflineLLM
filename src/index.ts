@@ -5,3 +5,5 @@ export * from './prompts';
 export * from './retrieval';
 export * from './memory';
 export * from './tools';
+export * from './device';
+export * from './settings';

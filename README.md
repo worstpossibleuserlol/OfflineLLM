@@ -36,68 +36,88 @@ OfflineLLM is an Android-focused, on-device LLM runtime project. It uses PocketP
 - Vector similarity ranking utilities for lightweight RAG.
 - KV-cache memory estimation helpers.
 
+## Android device-aware optimization
+
+OfflineLLM now includes a device-tuning service for **Mali, Adreno, and other Android GPU families**:
+
+- Detect GPU family from host hardware facts and cross-check the native backend list returned by llama.rn.
+- Adreno acceleration is considered only when a compatible OpenCL backend is actually reported; the upstream Android documentation currently tests Adreno 700+.
+- Mali acceleration is considered only when a Vulkan backend is actually reported by the native runtime. The pinned llama.rn Android package does not provide a ready-made Mali Vulkan path, so current Mali devices fall back to tuned CPU settings unless a custom native build adds Vulkan.
+- Limit context, batch, micro-batch, CPU threads, output length, and parallel sequences according to available memory and the selected Battery/Balanced/Performance mode.
+- Keep GPU offload disabled by default; unknown memory headroom or elevated thermal status blocks GPU opt-in.
+- Use Android thermal and memory signals to reduce output limits or pause generation under severe pressure.
+- Persist device and inference preferences in AsyncStorage.
+
+The device-tuning code does not claim to read Android sensors by itself. The eventual Android host must provide RAM, CPU/GPU identifiers, thermal status, and low-memory callbacks.
+
+See [device tuning and settings](docs/DEVICE_TUNING.md) and [Android acceleration support](docs/ANDROID_ACCELERATION.md).
+
 ## Install and validate the core
 
 Requirements: Node.js 22.21+ and npm or Yarn.
 
 ```sh
-npm install
+npm install --legacy-peer-deps
 npm run typecheck
 ```
 
+The legacy peer flag is used because the Android-only app does not install the optional React Native Windows peer declared by the file-system package.
+
 Keep install lifecycle scripts enabled: llama.rn downloads its matching native artifacts during installation and verifies their SHA-256 hashes. Disabling dependency scripts can leave the native library unavailable.
 
-The llama.rn Android package requires React Native's New Architecture. A future Android host project must enable it and configure the native module according to the upstream Android build instructions.
+The llama.rn Android package requires React Native's New Architecture. A future Android host project must enable it and configure the native module according to upstream Android build instructions.
 
-## Use the engine
+## Load a model with device-aware settings
 
-Copy a GGUF file into OfflineLLM's app-private storage first. Do not persist a temporary Android `content://` URI.
+The document-picker or download layer must copy a GGUF into app-private storage first. Do not persist a temporary Android `content://` URI.
 
 ```ts
-import { LlamaEngine, LocalModelRegistry } from './src';
+import {
+  DeviceTuningService,
+  LlamaEngine,
+  LocalModelRegistry,
+} from './src';
 
 const registry = new LocalModelRegistry();
-const model = await registry.inspectAndRegister(
-  'file:///data/user/0/<application-id>/files/models/model.gguf',
-  'Local model',
-);
+const model = await registry.inspectAndRegister(localModelUri, 'Local model');
 
-const engine = new LlamaEngine();
-await engine.loadModel({
-  modelUri: model.uri,
-  contextSize: 2048,
-  batchSize: 256,
-  gpuLayers: 0,
+const tuning = new DeviceTuningService();
+const plan = await tuning.createPlan({
+  manufacturer: deviceManufacturer,
+  model: deviceModel,
+  gpuName: gpuName,
+  cpuCores,
+  totalMemoryMB,
+  availableMemoryMB,
+  androidApiLevel,
+  thermalStatus,
 });
 
+console.log(plan.gpuFamily, plan.selectedBackend, plan.warnings);
+
+const engine = new LlamaEngine();
+await engine.loadModelForDevice(model.uri, plan);
+
 const result = await engine.generate(
-  [
-    { role: 'system', content: 'You are a helpful assistant.' },
-    { role: 'user', content: 'Explain GGUF quantization.' },
-  ],
-  { maxTokens: 256, temperature: 0.7 },
-  (token) => {
-    // Append each streamed token in the host application.
-  },
+  [{ role: 'user', content: 'Explain GGUF quantization.' }],
+  { maxTokens: 256 },
+  (token) => appendToken(token),
 );
 
-console.log(result.text);
-console.log(result.timings, result.inputTokens, result.outputTokens);
+console.log(result.text, result.timings);
 await engine.unloadModel();
 ```
+
+To change saved settings, use `DeviceTuningService.updateSettings()` or `setPerformanceMode('battery' | 'balanced' | 'performance')`. Defaults keep GPU offload disabled, context at 2K, batch at 128, one parallel sequence, memory mapping enabled, and memory locking disabled.
+
+When Android reports a thermal or memory change, pass a fresh assessment to `engine.applyRuntimeSafetyAssessment(assessRuntimeSafety(snapshot))`. Severe pressure blocks new generations and stops an active generation.
 
 ## Optional online model discovery
 
 The Hugging Face catalog module performs public API requests only when the host calls it. Inference remains local; catalog search is not required to load or run an already-imported GGUF model.
 
-## Android acceleration policy
-
-CPU inference is the correctness baseline. GPU offload defaults to zero layers. The upstream llama.rn Android documentation describes tested OpenCL devices primarily in the Qualcomm Adreno family and experimental Qualcomm Hexagon HTP. Those are not Mali-G610 backends.
-
-Although llama.cpp has a Vulkan backend, this repository does **not** yet contain a verified llama.rn Android Vulkan build for Mali. See [Android acceleration notes](docs/ANDROID_ACCELERATION.md).
-
 ## Current status
 
-This branch contains a typed LLM core and supporting services. It does **not** yet include a complete Android application shell, native Android document-picker integration, a distributable APK, or an Infinix Note Edge benchmark. Those require an Android build and device validation.
+This branch contains a typed LLM core and reusable device-tuning services. It does **not** yet include a complete Android application shell, a native Android hardware/thermal bridge, a distributable APK, or Infinix Note Edge benchmark results. Those require an Android build and device validation.
 
-See [engine architecture](docs/ENGINE_ARCHITECTURE.md), [LLM feature notes](docs/LLM_FEATURES.md), and [upstream fork research](docs/UPSTREAM_FORKS.md).
+See [engine architecture](docs/ENGINE_ARCHITECTURE.md), [LLM feature notes](docs/LLM_FEATURES.md), [device tuning](docs/DEVICE_TUNING.md), and [upstream fork research](docs/UPSTREAM_FORKS.md).

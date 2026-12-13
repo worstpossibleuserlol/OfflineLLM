@@ -15,6 +15,8 @@ import type {
   RerankResult,
 } from 'llama.rn';
 
+import type { DeviceTuningPlan } from '../device/DeviceTuning';
+import type { RuntimeSafetyAssessment } from '../device/RuntimeSafety';
 import {
   assertGgufPath,
   DEFAULT_ENGINE_CONFIG,
@@ -41,6 +43,9 @@ export class LlamaEngine {
   private activeModelUri: string | null = null;
   private lastError: string | null = null;
   private generationInProgress = false;
+  private generationAllowed = true;
+  private baseMaxOutputTokens = DEFAULT_ENGINE_CONFIG.maxOutputTokens;
+  private activeMaxOutputTokens = DEFAULT_ENGINE_CONFIG.maxOutputTokens;
 
   getState(): EngineState { return this.state; }
   getLastError(): string | null { return this.lastError; }
@@ -50,6 +55,18 @@ export class LlamaEngine {
     const fileUri = toLocalFileUri(modelUri);
     assertGgufPath(fileUri);
     return loadLlamaModelInfo(fileUri);
+  }
+
+  /**
+   * Loads using the bounded plan produced by buildDeviceTuningPlan().
+   * This is an explicit convenience method; callers still supply device facts.
+   */
+  async loadModelForDevice(
+    modelUri: string,
+    plan: DeviceTuningPlan,
+    onProgress?: (progress: number) => void,
+  ): Promise<void> {
+    await this.loadModel({ modelUri, ...plan.engine, onProgress });
   }
 
   async loadModel(options: LoadModelOptions): Promise<void> {
@@ -65,18 +82,23 @@ export class LlamaEngine {
       await this.releaseContext();
       const config: EngineConfig = {
         ...DEFAULT_ENGINE_CONFIG,
-        contextSize: options.contextSize ?? DEFAULT_ENGINE_CONFIG.contextSize,
-        batchSize: options.batchSize ?? DEFAULT_ENGINE_CONFIG.batchSize,
-        gpuLayers: options.gpuLayers ?? DEFAULT_ENGINE_CONFIG.gpuLayers,
-        threads: options.threads,
-        useMemoryLock: options.useMemoryLock ?? DEFAULT_ENGINE_CONFIG.useMemoryLock,
+        ...options,
       };
 
       if (!Number.isInteger(config.contextSize) || config.contextSize < 256) {
         throw new Error('Context size must be an integer of at least 256 tokens.');
       }
       if (!Number.isInteger(config.batchSize) || config.batchSize < 32) {
-        throw new Error('Batch size must be an integer of at least 32.');
+        throw new Error('Batch size must be an integer of at least 32 tokens.');
+      }
+      if (!Number.isInteger(config.microBatchSize) ||
+          config.microBatchSize < 16 ||
+          config.microBatchSize > config.batchSize) {
+        throw new Error('Micro-batch size must be at least 16 and no larger than batch size.');
+      }
+      if (!Number.isInteger(config.parallelSequences) || config.parallelSequences < 1 ||
+          config.parallelSequences > 2) {
+        throw new Error('Parallel sequences must be 1 or 2 on this mobile profile.');
       }
       if (!Number.isInteger(config.gpuLayers) || config.gpuLayers < 0) {
         throw new Error('GPU layer count must be a non-negative integer.');
@@ -85,19 +107,32 @@ export class LlamaEngine {
           (!Number.isInteger(config.threads) || config.threads < 1)) {
         throw new Error('Thread count must be a positive integer.');
       }
+      if (!Number.isInteger(config.maxOutputTokens) || config.maxOutputTokens < 1) {
+        throw new Error('Maximum output tokens must be a positive integer.');
+      }
 
       this.context = await initLlama({
         model: fileUri,
         n_ctx: config.contextSize,
         n_batch: config.batchSize,
+        n_ubatch: config.microBatchSize,
+        n_parallel: config.parallelSequences,
         n_gpu_layers: config.gpuLayers,
-        use_mlock: config.useMemoryLock,
+        use_mmap: config.useMmap,
+        use_mlock: config.useMlock,
+        no_extra_bufts: config.noExtraBufferTypes,
+        cache_type_k: config.cacheTypeK,
+        cache_type_v: config.cacheTypeV,
+        ...(config.flashAttention ? { flash_attn_type: 'on' } : {}),
         ...(config.threads ? { n_threads: config.threads } : {}),
       }, (progress) => {
         options.onProgress?.(Math.max(0, Math.min(1, progress)));
       });
 
       this.activeModelUri = fileUri;
+      this.baseMaxOutputTokens = config.maxOutputTokens;
+      this.activeMaxOutputTokens = config.maxOutputTokens;
+      this.generationAllowed = true;
       this.state = 'ready';
     } catch (error) {
       this.context = null;
@@ -108,6 +143,28 @@ export class LlamaEngine {
     }
   }
 
+  /**
+   * Apply new Android thermal/memory signals from the host app. Critical
+   * pressure blocks new generations and stops an active one; a recovery
+   * snapshot restores the configured output limit.
+   */
+  async applyRuntimeSafetyAssessment(
+    assessment: RuntimeSafetyAssessment,
+  ): Promise<void> {
+    this.generationAllowed = assessment.canStartGeneration;
+    this.activeMaxOutputTokens = Math.max(
+      1,
+      Math.min(this.baseMaxOutputTokens, assessment.suggestedMaxOutputTokens),
+    );
+    if (!assessment.canStartGeneration && this.generationInProgress) {
+      await this.stopGeneration();
+    }
+  }
+
+  getActiveOutputTokenLimit(): number {
+    return this.activeMaxOutputTokens;
+  }
+
   async generate(
     messages: ChatMessage[],
     options: GenerateOptions = {},
@@ -115,12 +172,16 @@ export class LlamaEngine {
   ): Promise<GenerationResult> {
     const context = this.context;
     if (!context) throw new Error('No GGUF model is loaded.');
+    if (!this.generationAllowed) {
+      throw new Error('Generation is paused by the device memory/thermal safety guard.');
+    }
     if (this.generationInProgress) throw new Error('A generation is already running.');
 
-    const maxTokens = options.maxTokens ?? 512;
-    if (!Number.isInteger(maxTokens) || maxTokens < 1) {
+    const requestedTokens = options.maxTokens ?? this.activeMaxOutputTokens;
+    if (!Number.isInteger(requestedTokens) || requestedTokens < 1) {
       throw new Error('Maximum output tokens must be a positive integer.');
     }
+    const maxTokens = Math.min(requestedTokens, this.activeMaxOutputTokens);
 
     this.generationInProgress = true;
     this.state = 'generating';
@@ -260,6 +321,9 @@ export class LlamaEngine {
     if (this.generationInProgress) await this.stopGeneration();
     await this.releaseContext();
     this.activeModelUri = null;
+    this.baseMaxOutputTokens = DEFAULT_ENGINE_CONFIG.maxOutputTokens;
+    this.activeMaxOutputTokens = DEFAULT_ENGINE_CONFIG.maxOutputTokens;
+    this.generationAllowed = true;
     this.state = 'idle';
     this.lastError = null;
   }

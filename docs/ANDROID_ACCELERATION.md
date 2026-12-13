@@ -1,31 +1,55 @@
 # Android inference and acceleration
 
-## Baseline
+## Backend truth, not GPU-name guessing
 
-Use the llama.cpp CPU backend first. This establishes correctness independently of optional GPU drivers, vendor libraries, or device-specific delegate support.
+The app first queries `llama.rn.getBackendDevicesInfo()`. A GPU vendor name does not prove that the installed native library contains a compatible backend.
 
-## GPU / NPU status
+### Qualcomm Adreno
 
-Do not infer acceleration from the phone's GPU brand alone. The native library must actually be built with a compatible backend, the Android device must expose the required vendor library, and runtime telemetry must confirm that the backend was selected.
+The upstream llama.rn Android documentation currently describes OpenCL support for tested Qualcomm Adreno 700+ devices. OfflineLLM only considers Adreno OpenCL eligible when:
+- the device identifies as Adreno 700+;
+- the runtime backend list actually reports an OpenCL Adreno device;
+- available RAM is known and at least 2.4 GB;
+- Android thermal status is none/light; and
+- the user explicitly enables GPU offload.
 
-The current upstream `llama.rn` Android documentation describes OpenCL support for tested Qualcomm Adreno GPUs and experimental Hexagon HTP support on certain Qualcomm platforms. These are not a match for the Infinix Note Edge's Mali-G610 GPU.
+The native runtime's `gpu`, `devices`, and `reasonNoGPU` fields are the post-load source of truth. Requested GPU layers alone are not proof of acceleration.
 
-Therefore:
+### ARM Mali
 
-- OfflineLLM defaults to `n_gpu_layers: 0`.
-- Do not enable OpenCL or Hexagon on the Mali-G610.
-- Vulkan is a possible llama.cpp backend in the upstream project, but this repository does not yet contain a verified llama.rn Android Vulkan build.
-- Do not label Mali Vulkan acceleration as supported until a matching native build is produced and runtime tests confirm GPU offload.
+The current pinned llama.rn Android package documents Adreno OpenCL and experimental Qualcomm Hexagon HTP, not a ready-made Mali Vulkan backend. The checked Android CMake configuration builds CPU, OpenCL and Hexagon variants; it does not create a Vulkan variant.
 
-## Mali-G610 validation checklist
+OfflineLLM therefore:
+- recognizes Mali GPUs, including Mali-G-series devices;
+- applies memory/thread/context tuning to the CPU fallback;
+- does not send Mali devices to Adreno OpenCL or Qualcomm HTP;
+- enables Mali Vulkan only if a custom native build actually reports a Mali Vulkan backend, memory headroom is known, the thermal state allows it, and the user opts in.
 
-1. Build the Android native runtime for `arm64-v8a`.
-2. Confirm the APK loads on the target Android version.
-3. Load a small, known-compatible GGUF model with CPU-only settings.
-4. Record model load success, peak memory, prompt processing, decode speed, and thermal behavior.
-5. Investigate a Vulkan-enabled native build as a separate backend task.
-6. Confirm runtime backend/device details and compare output correctness before enabling it by default.
+A dedicated Mali Vulkan native fork/build and Infinix Note Edge validation are future native milestones. A JavaScript setting cannot install missing native backend code.
 
-## Memory guidance
+## Default resource policy
 
-Model file size is not the same as peak runtime RAM. Weights, KV cache, compute buffers, context length, tokenizer, and Android process overhead all contribute. Start with a smaller context, test one model at a time, and allow explicit unloading to release the native context.
+- CPU first; GPU layers default to zero.
+- 2K preferred context, bounded by free-memory headroom.
+- 128 preferred prompt batch and 64 micro-batch.
+- One parallel sequence.
+- Automatic CPU thread count capped by the selected preset.
+- Memory mapping enabled; memory locking disabled.
+- Flash attention disabled unless the user enables it for a detected GPU path.
+- F16 KV cache by default; Q8_0 is optional.
+- Automatic output-token caps and generation pause under severe thermal/critical memory pressure.
+
+## Native build follow-up
+
+For Mali Vulkan support, a dedicated llama.rn fork must add and package the llama.cpp Vulkan backend for Android `arm64-v8a`, preserve the matching llama.cpp revision, ship the required native libraries, report Vulkan devices through the backend inventory, and pass native load/inference tests. The existing published prebuilt package must not be described as Mali Vulkan-capable until that work is completed.
+
+## Validation
+
+1. Build/test CPU baseline on ARM64.
+2. Confirm the backend inventory on an Adreno test device and check the runtime confirms OpenCL selection.
+3. Build a separate Vulkan-enabled llama.rn native variant for a Mali device.
+4. Confirm the runtime reports Mali/Vulkan and the context actually uses GPU layers.
+5. Record load time, peak app memory, prompt tokens/s, generation tokens/s, device thermal state, and output correctness.
+6. Repeat at multiple context/batch/GPU-layer settings before choosing new defaults.
+
+No Mali Vulkan build, APK, or real-device benchmark is claimed in this repository yet.

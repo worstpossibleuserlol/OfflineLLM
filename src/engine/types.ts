@@ -13,9 +13,17 @@ export type EngineState = 'idle' | 'loading' | 'ready' | 'generating' | 'error';
 export type EngineConfig = {
   contextSize: number;
   batchSize: number;
+  microBatchSize: number;
+  parallelSequences: number;
   gpuLayers: number;
   threads?: number;
-  useMemoryLock: boolean;
+  useMmap: boolean;
+  useMlock: boolean;
+  noExtraBufferTypes: boolean;
+  flashAttention: boolean;
+  cacheTypeK: string;
+  cacheTypeV: string;
+  maxOutputTokens: number;
 };
 
 export type LoadModelOptions = Partial<EngineConfig> & {
@@ -94,9 +102,17 @@ export type RuntimeSessionLoad = NativeSessionLoadResult;
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   contextSize: 2048,
-  batchSize: 256,
+  batchSize: 128,
+  microBatchSize: 64,
+  parallelSequences: 1,
   gpuLayers: 0,
-  useMemoryLock: false,
+  useMmap: true,
+  useMlock: false,
+  noExtraBufferTypes: false,
+  flashAttention: false,
+  cacheTypeK: 'f16',
+  cacheTypeV: 'f16',
+  maxOutputTokens: 512,
 };
 
 export function toLocalFileUri(input: string): string {
