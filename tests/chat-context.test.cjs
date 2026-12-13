@@ -87,3 +87,18 @@ test('empty context cannot be submitted for generation', () => {
   assert.equal(result.canGenerate, false);
   assert.match(result.blockingReason, /at least one chat message/i);
 });
+
+
+test('small context windows can reserve output while leaving a non-empty input budget', () => {
+  const result = buildChatContextBudget([
+    { role: 'user', content: 'x' },
+  ], {
+    contextTokens: 256,
+    reservedOutputTokens: 239,
+    safetyMarginTokens: 16,
+    estimateTokens: () => 1,
+  });
+  assert.equal(result.canGenerate, true);
+  assert.equal(result.inputTokenBudget, 1);
+  assert.equal(result.reservedOutputTokens, 239);
+});
