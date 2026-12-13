@@ -31,7 +31,7 @@ Mali and Adreno are not interchangeable. A Mali device is never routed to Adreno
 - F16 KV cache is the default; Q8_0 is an optional memory tradeoff.
 - Automatic low-memory tensor buffers are enabled on constrained devices.
 
-`assessModelFit()` estimates model-file size + K/V cache + compute reserve against available RAM after a safety reserve. It is a sizing hint only; mmap residency, model architecture, tensor placement, GPU allocation, driver behavior, and native work buffers can change peak memory.
+`assessModelFit()` estimates model-file size + K/V cache + compute reserve against available RAM after a safety reserve. `DeviceTuningService.createModelPreflight()` combines that estimate with the device tuning plan before native allocation. A `not-recommended` fit blocks the plan; a `tight` fit is a warning. It is a sizing hint only; mmap residency, model architecture, tensor placement, GPU allocation, driver behavior, and native work buffers can change peak memory.
 
 ## Performance and power modes
 
