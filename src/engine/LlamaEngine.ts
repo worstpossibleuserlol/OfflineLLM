@@ -23,14 +23,21 @@ import {
   toLocalFileUri,
   toLlamaMessages,
 } from './types';
+import { formatParameterCount, summarizeModelIdentity } from './ModelIdentity';
 import type {
   ChatMessage,
   EngineConfig,
   EngineState,
+  EngineStatus,
   GenerateOptions,
   GenerationResult,
+  LoadedModelInfo,
   LoadModelOptions,
+  LoraAdapterInput,
   ModelChatCapabilities,
+  ModelLoadEvent,
+  MultimodalInitOptions,
+  MultimodalSupport,
   RuntimeDetails,
   TokenCallback,
 } from './types';
@@ -52,10 +59,46 @@ export class LlamaEngine {
   private generationAllowed = true;
   private baseMaxOutputTokens = DEFAULT_ENGINE_CONFIG.maxOutputTokens;
   private activeMaxOutputTokens = DEFAULT_ENGINE_CONFIG.maxOutputTokens;
+  private loadedModelInfo: LoadedModelInfo | null = null;
+  private activeConfig: EngineConfig | null = null;
 
   getState(): EngineState { return this.state; }
   getLastError(): string | null { return this.lastError; }
   getLoadedModelUri(): string | null { return this.activeModelUri; }
+
+  /** Returns the model's GGUF-derived identity and the settings used to load it. */
+  getLoadedModelInfo(): LoadedModelInfo | null {
+    const info = this.loadedModelInfo;
+    if (!info) return null;
+    return {
+      ...info,
+      gpuDevices: [...info.gpuDevices],
+      engineConfig: { ...info.engineConfig },
+      metadata: { ...info.metadata },
+      chat: { ...info.chat },
+    };
+  }
+
+  /** Ready-to-display text for a toast, banner, or model header. */
+  getLoadedModelAnnouncement(): string | null {
+    return this.loadedModelInfo?.loadedMessage ?? null;
+  }
+
+  getActiveEngineConfig(): EngineConfig | null {
+    return this.activeConfig ? { ...this.activeConfig } : null;
+  }
+
+  getEngineStatus(): EngineStatus {
+    return {
+      state: this.state,
+      modelLoaded: this.context !== null,
+      generationInProgress: this.generationInProgress,
+      generationAllowed: this.generationAllowed,
+      loadedModelName: this.loadedModelInfo?.modelName ?? null,
+      activeOutputTokenLimit: this.activeMaxOutputTokens,
+      lastError: this.lastError,
+    };
+  }
 
   async inspectModel(modelUri: string): Promise<ModelInfo> {
     const fileUri = toLocalFileUri(modelUri);
@@ -68,15 +111,22 @@ export class LlamaEngine {
     modelUri: string,
     plan: DeviceTuningPlan,
     onProgress?: (progress: number) => void,
+    onModelLoaded?: (event: ModelLoadEvent) => void,
   ): Promise<void> {
     if (!plan.canLoadModel) {
       throw new Error(plan.loadBlockReason ?? 'Device safety checks blocked model loading.');
     }
-    await this.loadModel({ modelUri, ...plan.engine, onProgress });
+    await this.loadModel({ modelUri, ...plan.engine, onProgress, onModelLoaded });
   }
 
   async loadModel(options: LoadModelOptions): Promise<void> {
-    const fileUri = toLocalFileUri(options.modelUri);
+    const {
+      modelUri: requestedModelUri,
+      onProgress,
+      onModelLoaded,
+      ...requestedEngineConfig
+    } = options;
+    const fileUri = toLocalFileUri(requestedModelUri);
     assertGgufPath(fileUri);
     if (this.generationInProgress) {
       throw new Error('Stop the current generation before switching models.');
@@ -88,7 +138,7 @@ export class LlamaEngine {
       await this.releaseContext();
       const config: EngineConfig = {
         ...DEFAULT_ENGINE_CONFIG,
-        ...options,
+        ...requestedEngineConfig,
       };
 
       if (!Number.isInteger(config.contextSize) || config.contextSize < 256 || config.contextSize > 32768) {
@@ -132,17 +182,66 @@ export class LlamaEngine {
         ...(config.flashAttention ? { flash_attn_type: 'on' } : {}),
         ...(config.threads ? { n_threads: config.threads } : {}),
       }, (progress) => {
-        options.onProgress?.(Math.max(0, Math.min(1, progress)));
+        onProgress?.(Math.max(0, Math.min(1, progress)));
       });
 
+      const context = this.context;
+      if (!context) throw new Error('Native model initialization returned no context.');
+
+      const identity = summarizeModelIdentity({
+        modelUri: fileUri,
+        modelDescription: context.model.desc,
+        metadata: context.model.metadata,
+      });
+      const parameterCount = context.model.nParams;
+      const loadedMessage = `LLM model loaded: ${identity.modelName}`;
+
       this.activeModelUri = fileUri;
+      this.activeConfig = { ...config };
+      this.loadedModelInfo = {
+        modelName: identity.modelName,
+        loadedMessage,
+        fileName: identity.fileName,
+        modelUri: fileUri,
+        loadedAt: new Date().toISOString(),
+        architecture: identity.architecture,
+        quantization: identity.quantization,
+        contextLength: identity.contextLength,
+        parameterCount,
+        parameterCountLabel: formatParameterCount(parameterCount),
+        embeddingSize: context.model.nEmbd,
+        modelSizeBytes: context.model.size,
+        gpuActive: context.gpu,
+        gpuDevices: [...(context.devices ?? [])],
+        gpuFallbackReason: context.reasonNoGPU,
+        chat: this.getModelChatCapabilities()!,
+        engineConfig: { ...config },
+        metadata: { ...identity.metadata },
+      };
       this.baseMaxOutputTokens = config.maxOutputTokens;
       this.activeMaxOutputTokens = config.maxOutputTokens;
       this.generationAllowed = true;
       this.state = 'ready';
+
+      // Host UI can show this message immediately after the model is ready.
+      // A notification callback failure must not tear down a successfully loaded model.
+      try {
+        onModelLoaded?.({
+          model: this.getLoadedModelInfo()!,
+          message: loadedMessage,
+        });
+      } catch {
+        // UI callback failures are isolated from native model loading.
+      }
     } catch (error) {
+      const failedContext = this.context;
       this.context = null;
       this.activeModelUri = null;
+      this.loadedModelInfo = null;
+      this.activeConfig = null;
+      if (failedContext) {
+        await failedContext.release().catch(() => undefined);
+      }
       this.state = 'error';
       this.lastError = error instanceof Error ? error.message : 'Unknown model loading error.';
       throw error;
@@ -240,10 +339,102 @@ export class LlamaEngine {
     if (this.context && this.generationInProgress) await this.context.stopCompletion();
   }
 
-  async clearConversationCache(): Promise<void> {
+  async clearConversationCache(clearData = true): Promise<void> {
     if (!this.context) throw new Error('No GGUF model is loaded.');
     if (this.generationInProgress) throw new Error('Stop generation before clearing the conversation cache.');
-    await this.context.clearCache(false);
+    // Full clearing is the safe default for hybrid/recurrent models and new chats.
+    await this.context.clearCache(clearData);
+  }
+
+  async applyLoraAdapters(
+    adapters: LoraAdapterInput[],
+  ): Promise<Array<{ path: string; scaled?: number }>> {
+    const context = this.context;
+    if (!context) throw new Error('Load a GGUF model before applying LoRA adapters.');
+    if (this.generationInProgress) throw new Error('Stop generation before changing LoRA adapters.');
+    if (!Array.isArray(adapters) || adapters.length === 0 || adapters.length > 16) {
+      throw new Error('Provide between 1 and 16 LoRA adapters.');
+    }
+
+    const seen = new Set<string>();
+    const normalized = adapters.map((adapter) => {
+      if (!adapter || typeof adapter.path !== 'string' || !adapter.path.trim()) {
+        throw new Error('Every LoRA adapter needs a valid local file path.');
+      }
+      const path = toLocalFileUri(adapter.path);
+      if (seen.has(path)) throw new Error('The same LoRA adapter cannot be added twice.');
+      seen.add(path);
+      if (adapter.scaled !== undefined &&
+          (!Number.isFinite(adapter.scaled) || Math.abs(adapter.scaled) > 4)) {
+        throw new Error('LoRA scale must be between -4 and 4.');
+      }
+      return {
+        path,
+        ...(adapter.scaled !== undefined ? { scaled: adapter.scaled } : {}),
+      };
+    });
+
+    await context.applyLoraAdapters(normalized);
+    return context.getLoadedLoraAdapters();
+  }
+
+  async removeLoraAdapters(): Promise<void> {
+    const context = this.context;
+    if (!context) throw new Error('No GGUF model is loaded.');
+    if (this.generationInProgress) throw new Error('Stop generation before removing LoRA adapters.');
+    await context.removeLoraAdapters();
+  }
+
+  async getLoadedLoraAdapters(): Promise<Array<{ path: string; scaled?: number }>> {
+    if (!this.context) throw new Error('No GGUF model is loaded.');
+    return this.context.getLoadedLoraAdapters();
+  }
+
+  async getMultimodalSupport(): Promise<MultimodalSupport> {
+    if (!this.context) throw new Error('No GGUF model is loaded.');
+    return this.context.getMultimodalSupport();
+  }
+
+  async isMultimodalEnabled(): Promise<boolean> {
+    if (!this.context) throw new Error('No GGUF model is loaded.');
+    return this.context.isMultimodalEnabled();
+  }
+
+  async initializeMultimodal(
+    projectorUri: string,
+    options: MultimodalInitOptions = {},
+  ): Promise<boolean> {
+    const context = this.context;
+    if (!context) throw new Error('Load the base GGUF model before its multimodal projector.');
+    if (this.generationInProgress) throw new Error('Stop generation before initializing multimodal support.');
+
+    const projectorPath = toLocalFileUri(projectorUri);
+    assertGgufPath(projectorPath);
+    const imageMinTokens = options.imageMinTokens ?? 256;
+    const imageMaxTokens = options.imageMaxTokens ?? 512;
+    if (
+      !Number.isInteger(imageMinTokens) || imageMinTokens < 1 ||
+      !Number.isInteger(imageMaxTokens) || imageMaxTokens < imageMinTokens ||
+      imageMaxTokens > 4096
+    ) {
+      throw new Error('Image token limits must be integers with 1 <= minimum <= maximum <= 4096.');
+    }
+    if (options.useGpu === true && !context.gpu) {
+      throw new Error('Multimodal GPU offload was requested, but the loaded model has no active GPU backend.');
+    }
+
+    return context.initMultimodal({
+      path: projectorPath,
+      use_gpu: options.useGpu ?? false,
+      image_min_tokens: imageMinTokens,
+      image_max_tokens: imageMaxTokens,
+    });
+  }
+
+  async releaseMultimodal(): Promise<void> {
+    if (!this.context) throw new Error('No GGUF model is loaded.');
+    if (this.generationInProgress) throw new Error('Stop generation before releasing multimodal resources.');
+    await this.context.releaseMultimodal();
   }
 
   getModelChatCapabilities(): ModelChatCapabilities | null {
@@ -346,6 +537,8 @@ export class LlamaEngine {
     if (this.generationInProgress) await this.stopGeneration();
     await this.releaseContext();
     this.activeModelUri = null;
+    this.loadedModelInfo = null;
+    this.activeConfig = null;
     this.baseMaxOutputTokens = DEFAULT_ENGINE_CONFIG.maxOutputTokens;
     this.activeMaxOutputTokens = DEFAULT_ENGINE_CONFIG.maxOutputTokens;
     this.generationAllowed = true;
@@ -354,6 +547,9 @@ export class LlamaEngine {
   }
 
   private async releaseContext(): Promise<void> {
+    this.loadedModelInfo = null;
+    this.activeConfig = null;
+    this.activeModelUri = null;
     if (!this.context) return;
     const oldContext = this.context;
     this.context = null;
