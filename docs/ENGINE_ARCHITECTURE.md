@@ -1,11 +1,12 @@
 # OfflineLLM engine architecture
 
-OfflineLLM intentionally starts with the local inference/core layer. PocketPal AI's UI and product screens are not copied into this repository.
+OfflineLLM starts with the local inference/core layer. PocketPal AI's UI and product screens are not copied.
 
 ## Runtime path
-
 ```text
-Android app layer (to be added separately)
+OfflineLLM host app (to be implemented)
+        |
+        +--> Model registry / downloader / prompt utilities
         |
         v
 src/engine/LlamaEngine.ts
@@ -17,31 +18,34 @@ llama.rn 0.13.0 (React Native TurboModule + JSI bridge)
 llama.cpp / ggml native runtime
         |
         v
-GGUF model stored in app-private storage
+GGUF file in app-private storage
 ```
 
-PocketPal AI uses the same general native route: its React Native application calls `llama.rn`, which binds to llama.cpp. OfflineLLM reuses that maintained binding instead of maintaining a second JNI/C++ inference implementation.
+PocketPal uses the same general native route: its React Native app calls llama.rn, which binds to llama.cpp. OfflineLLM reuses that maintained binding instead of maintaining a duplicate JNI/C++ inference engine.
 
-## Current core modules
-
-- `LlamaEngine`: model lifecycle, generation, token streaming, cancellation, cache reset, and runtime telemetry.
-- `LocalModelRegistry`: persistent registry for GGUF files already copied into app-private storage.
-- `engine/types.ts`: typed message/config/result contracts, path validation, and conservative defaults.
+## Core modules
+- `LlamaEngine`: lifecycle, generation, benchmarks, embeddings, reranking, session snapshots, telemetry.
+- `NativeDiagnostics`: native backend inventory and log subscriptions.
+- `LocalModelRegistry`: persistent GGUF registry and scalar metadata.
+- `ModelDownloader`: HTTPS downloads, progress, cancellation, and GGUF validation.
+- `HuggingFaceCatalog`: optional public catalog search and GGUF file listing.
+- `PromptTemplates`: Mustache prompt parameters and single-leading-system-message assembly.
+- `VectorSearch`: cosine similarity and local vector ranking for basic retrieval.
+- `KVCacheEstimate`: explicit-shape KV-cache estimates.
 
 ## Model import contract
+The Android document-picker/host layer must copy selected documents into app-owned storage. Pass the resulting app-local path or file URI to the registry.
 
-The document-picker / UI layer is responsible for selecting a document and copying it into an app-owned directory. It must then pass the resulting absolute path or `file://` URI to `LocalModelRegistry.inspectAndRegister`.
+A raw Android `content://` URI is not a stable model path and is rejected.
 
-A raw Android `content://` URI is rejected deliberately: a transient document-provider URI is not a reliable long-lived model path. Do not store a content URI as though it were a stable local file.
+## Tool calls
+Tool calls are model output, not trusted actions. The host must allow-list the name, validate arguments, and obtain permission before invoking an external or state-changing action.
 
-## Runtime defaults
+## Context and KV cache
+Defaults are 2,048 context tokens, 256 batch tokens, CPU-only offload, and memory locking disabled. They are starting points, not benchmark claims. The KV estimator does not attempt to infer architecture dimensions automatically.
 
-The initial defaults are conservative: 2,048 context tokens, 256 batch tokens, CPU-only offload (0 GPU layers), and memory locking disabled. These are starting values, not a benchmark claim. Device-specific profiles must be based on real memory, thermal, and throughput tests.
+## Native dependency
+llama.rn installs native artifacts through its package lifecycle script and verifies downloaded archives. Keep install scripts enabled during normal installation.
 
-## Native dependency behavior
-
-`llama.rn` installs native artifacts using its package lifecycle script and verifies downloaded archives with SHA-256 according to its upstream installation documentation. Keep package lifecycle scripts enabled during normal installation. For source builds, follow the upstream Android instructions and set `rnllamaBuildFromSource=true` in `android/gradle.properties`.
-
-## Important boundary
-
-This commit supplies the inference/core modules and runtime dependency. It does not yet include a complete React Native Android shell, document-picker screen, or distributable APK. Those require Android project scaffolding and an actual Android build/device verification.
+## Remaining work
+A complete Android host project, document-picker wiring, app storage setup, native build, release APK, and device validation are still required.

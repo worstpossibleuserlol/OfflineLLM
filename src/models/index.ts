@@ -1,2 +1,8 @@
 export { LocalModelRegistry } from './LocalModelRegistry';
-export type { LocalModelRecord } from './types';
+export { ModelDownloader } from './ModelDownloader';
+export type {
+  DownloadProgress,
+  DownloadedModelFile,
+  ModelDownloadOptions,
+} from './ModelDownloader';
+export type { GGUFScalarMetadata, LocalModelRecord } from './types';

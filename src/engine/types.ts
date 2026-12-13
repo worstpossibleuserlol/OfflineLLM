@@ -1,19 +1,18 @@
-import type { RNLlamaOAICompatibleMessage } from 'llama.rn';
+import type {
+  BenchResult,
+  NativeBackendDeviceInfo,
+  NativeCompletionResultTimings,
+  NativeSessionLoadResult,
+  RNLlamaOAICompatibleMessage,
+} from 'llama.rn';
 
 export type ChatRole = 'system' | 'user' | 'assistant';
-
-export type ChatMessage = {
-  role: ChatRole;
-  content: string;
-};
-
+export type ChatMessage = { role: ChatRole; content: string };
 export type EngineState = 'idle' | 'loading' | 'ready' | 'generating' | 'error';
 
 export type EngineConfig = {
-  /** Starting point for mobile devices. Increase only after memory testing. */
   contextSize: number;
   batchSize: number;
-  /** Keep CPU as the safe default; GPU offload must be tested per device/backend. */
   gpuLayers: number;
   threads?: number;
   useMemoryLock: boolean;
@@ -30,11 +29,49 @@ export type GenerateOptions = {
   topP?: number;
   topK?: number;
   repeatPenalty?: number;
+  stop?: string[];
+  /** Tool definitions are returned as model output; never auto-executed. */
+  tools?: object;
+  toolChoice?: string;
+  responseFormat?: {
+    type: 'text' | 'json_object' | 'json_schema';
+    json_schema?: { strict?: boolean; schema: object };
+    schema?: object;
+  };
+  enableThinking?: boolean;
+  chatTemplateKwargs?: Record<string, string | number | boolean>;
+};
+
+export type ParsedToolCall = {
+  id?: string;
+  name: string;
+  arguments: Record<string, unknown>;
 };
 
 export type GenerationResult = {
   text: string;
-  timings?: unknown;
+  reasoningContent: string;
+  toolCalls: Array<{
+    type: 'function';
+    function: { name: string; arguments: string };
+    id?: string;
+  }>;
+  timings: NativeCompletionResultTimings;
+  inputTokens: number;
+  outputTokens: number;
+  interrupted: boolean;
+  contextFull: boolean;
+  truncated: boolean;
+};
+
+export type ModelChatCapabilities = {
+  llamaChatTemplate: boolean;
+  jinjaDefaultTemplate: boolean;
+  jinjaToolUseTemplate: boolean;
+  supportsToolCalls: boolean;
+  supportsSystemRole: boolean;
+  isRecurrent: boolean;
+  isHybrid: boolean;
 };
 
 export type RuntimeDetails = {
@@ -47,9 +84,13 @@ export type RuntimeDetails = {
   gpuFallbackReason: string;
   androidLibrary?: string;
   systemInfo: string;
+  chat: ModelChatCapabilities;
 };
 
 export type TokenCallback = (token: string) => void;
+export type RuntimeBenchmark = BenchResult;
+export type RuntimeBackendDevice = NativeBackendDeviceInfo;
+export type RuntimeSessionLoad = NativeSessionLoadResult;
 
 export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
   contextSize: 2048,
@@ -60,45 +101,23 @@ export const DEFAULT_ENGINE_CONFIG: EngineConfig = {
 
 export function toLocalFileUri(input: string): string {
   const value = input.trim();
-
-  if (!value) {
-    throw new Error('A model file path is required.');
-  }
-
-  if (value.startsWith('file://')) {
-    return value;
-  }
-
-  if (value.startsWith('/')) {
-    return `file://${value}`;
-  }
-
+  if (!value) throw new Error('A file path is required.');
+  if (value.startsWith('file://')) return value;
+  if (value.startsWith('/')) return `file://${value}`;
   if (value.startsWith('content://')) {
-    throw new Error(
-      'Android content:// URIs must be copied into OfflineLLM app storage first. Pass the resulting file:// URI or absolute path.',
-    );
+    throw new Error('Android content:// URIs must first be copied into OfflineLLM app storage.');
   }
-
-  throw new Error(
-    'The model path must be an app-local absolute path or a file:// URI.',
-  );
+  throw new Error('The path must be an app-local absolute path or a file:// URI.');
 }
 
 export function assertGgufPath(modelUri: string): void {
   const path = modelUri.split('?')[0].split('#')[0].toLowerCase();
-
   if (!path.endsWith('.gguf')) {
     throw new Error('OfflineLLM currently accepts .gguf model files only.');
   }
 }
 
 export function toLlamaMessages(messages: ChatMessage[]): RNLlamaOAICompatibleMessage[] {
-  if (messages.length === 0) {
-    throw new Error('At least one chat message is required.');
-  }
-
-  return messages.map((message) => ({
-    role: message.role,
-    content: message.content,
-  }));
+  if (messages.length === 0) throw new Error('At least one chat message is required.');
+  return messages.map((message) => ({ role: message.role, content: message.content }));
 }

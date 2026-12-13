@@ -1,10 +1,6 @@
 export { LlamaEngine } from './LlamaEngine';
-export {
-  assertGgufPath,
-  DEFAULT_ENGINE_CONFIG,
-  toLocalFileUri,
-  toLlamaMessages,
-} from './types';
+export { getAvailableBackendDevices, subscribeToNativeLogs } from './NativeDiagnostics';
+export { assertGgufPath, DEFAULT_ENGINE_CONFIG, toLocalFileUri, toLlamaMessages } from './types';
 export type {
   ChatMessage,
   EngineConfig,
@@ -12,6 +8,11 @@ export type {
   GenerateOptions,
   GenerationResult,
   LoadModelOptions,
+  ModelChatCapabilities,
+  ParsedToolCall,
+  RuntimeBackendDevice,
+  RuntimeBenchmark,
   RuntimeDetails,
+  RuntimeSessionLoad,
   TokenCallback,
 } from './types';

@@ -1,40 +1,42 @@
 # OfflineLLM
 
-OfflineLLM is an Android-focused, on-device LLM runtime project. Its first code milestone is the **inference/core layer**, not a copied chat interface.
+OfflineLLM is an Android-focused, on-device LLM runtime project. It uses PocketPal AI's non-UI architecture patterns, the `llama.rn` native binding, and llama.cpp for local GGUF inference.
 
-It uses the same native inference route used by PocketPal AI:
+**No PocketPal screens or branding are copied.** OfflineLLM owns its application layer.
 
-- **PocketPal AI** — upstream architectural reference for a mobile local-LLM application.
-- **llama.rn 0.13.0** — React Native binding that exposes the native llama.cpp runtime.
-- **llama.cpp** — C/C++ inference engine for GGUF models.
-- **GGUF** — local model file format.
+## Stack
 
-## What is in this branch
-
-- `src/engine/LlamaEngine.ts` — loads/unloads a GGUF context, streams generated tokens, stops generation, clears conversation cache, and exposes native runtime telemetry.
-- `src/models/LocalModelRegistry.ts` — validates a local GGUF by parsing its model metadata through llama.cpp and stores a persistent registry in AsyncStorage.
-- `src/engine/types.ts` — typed chat messages, inference settings, path validation, and conservative defaults.
-- `docs/ENGINE_ARCHITECTURE.md` — engine architecture and model import contract.
-- `docs/ANDROID_ACCELERATION.md` — Android backend boundaries and Mali validation checklist.
-- `docs/UPSTREAM_PINS.md` — pinned upstream runtime versions.
-- `THIRD_PARTY_NOTICES.md` — upstream attribution and license links.
-
-PocketPal's UI/screens are intentionally not copied. OfflineLLM owns its own application layer.
-
-## Runtime versions
-
-| Component | Pin |
+| Layer | Technology |
 |---|---|
-| llama.rn | 0.13.0 |
-| React Native | 0.87.1 |
-| React | 19.2.3 |
-| TypeScript | 5.9.3 |
-| AsyncStorage | 2.2.0 |
-| llama.cpp | b13151, commit `f7c9e791ea1695e3c3ae5912e387d707d37284d3` (vendored by the pinned llama.rn upstream) |
+| Mobile runtime | React Native 0.87.1 |
+| Native inference bridge | llama.rn 0.13.0 |
+| Inference engine | llama.cpp / ggml |
+| Model format | GGUF |
+| Native bridge | TurboModule + JSI |
+| Model storage | App-private Android storage |
+| Local metadata | AsyncStorage |
+| Optional prompt variables | Mustache |
 
-The llama.rn Android package uses React Native's New Architecture. A future Android app shell must enable it and follow the llama.rn Android installation instructions.
+## Engine and LLM features
 
-## Install the core dependencies
+- Load and unload local GGUF models.
+- Stream tokens and stop generation.
+- Read model metadata through llama.cpp.
+- Detect chat-template capabilities and Jinja tool support.
+- Expose generation timings, token counts, stop state, and truncation.
+- Tool-call and JSON-schema generation options; tool calls are returned for host-side approval and execution.
+- llama.cpp benchmarking via `LlamaContext.bench`.
+- Embeddings and reranking for models that implement those tasks.
+- Native backend device discovery and native log subscriptions.
+- Save and restore llama.cpp inference session snapshots.
+- Persistent model registry with scalar GGUF metadata.
+- Optional Hugging Face GGUF model discovery and file listing.
+- HTTPS GGUF downloads to app-private storage with progress and native model validation.
+- Mustache system-prompt templates with optional parameter schemas.
+- Vector similarity ranking utilities for lightweight RAG.
+- KV-cache memory estimation helpers.
+
+## Install and validate the core
 
 Requirements: Node.js 22.21+ and npm or Yarn.
 
@@ -43,11 +45,13 @@ npm install
 npm run typecheck
 ```
 
-Keep install lifecycle scripts enabled: llama.rn downloads its matching native Android artifacts during installation and validates the downloaded archives. Disabling dependency scripts can leave the native library unavailable.
+Keep install lifecycle scripts enabled: llama.rn downloads its matching native artifacts during installation and verifies their SHA-256 hashes. Disabling dependency scripts can leave the native library unavailable.
+
+The llama.rn Android package requires React Native's New Architecture. A future Android host project must enable it and configure the native module according to the upstream Android build instructions.
 
 ## Use the engine
 
-The model file must first be copied from the Android document picker into OfflineLLM's app-private files directory. Pass the resulting absolute path or `file://` URI, not a temporary `content://` URI.
+Copy a GGUF file into OfflineLLM's app-private storage first. Do not persist a temporary Android `content://` URI.
 
 ```ts
 import { LlamaEngine, LocalModelRegistry } from './src';
@@ -59,15 +63,11 @@ const model = await registry.inspectAndRegister(
 );
 
 const engine = new LlamaEngine();
-
 await engine.loadModel({
   modelUri: model.uri,
   contextSize: 2048,
   batchSize: 256,
   gpuLayers: 0,
-  onProgress: (progress) => {
-    // progress is between 0 and 1
-  },
 });
 
 const result = await engine.generate(
@@ -77,24 +77,27 @@ const result = await engine.generate(
   ],
   { maxTokens: 256, temperature: 0.7 },
   (token) => {
-    // Append each token to the calling layer's message buffer.
+    // Append each streamed token in the host application.
   },
 );
 
 console.log(result.text);
-console.log(engine.getRuntimeDetails());
-
+console.log(result.timings, result.inputTokens, result.outputTokens);
 await engine.unloadModel();
 ```
 
+## Optional online model discovery
+
+The Hugging Face catalog module performs public API requests only when the host calls it. Inference remains local; catalog search is not required to load or run an already-imported GGUF model.
+
 ## Android acceleration policy
 
-CPU inference is the baseline. GPU offload defaults to zero layers until a native backend is built and verified for the target device.
+CPU inference is the correctness baseline. GPU offload defaults to zero layers. The upstream llama.rn Android documentation describes tested OpenCL devices primarily in the Qualcomm Adreno family and experimental Qualcomm Hexagon HTP. Those are not Mali-G610 backends.
 
-The upstream llama.rn Android documentation describes OpenCL on tested Qualcomm Adreno devices and experimental Hexagon HTP on selected Qualcomm platforms. Those are not Mali-G610 backends. Although upstream llama.cpp has a Vulkan backend, this repository does **not** yet contain a verified llama.rn Android Vulkan build for Mali. See [Android acceleration notes](docs/ANDROID_ACCELERATION.md).
+Although llama.cpp has a Vulkan backend, this repository does **not** yet contain a verified llama.rn Android Vulkan build for Mali. See [Android acceleration notes](docs/ANDROID_ACCELERATION.md).
 
-## Current scope and honest status
+## Current status
 
-This branch contains the engine dependency and TypeScript core modules. It does **not** yet contain a complete React Native Android project shell, model-picker UI, chat UI, generated APK, or device benchmark. No Android build or Infinix Note Edge runtime test is claimed yet.
+This branch contains a typed LLM core and supporting services. It does **not** yet include a complete Android application shell, native Android document-picker integration, a distributable APK, or an Infinix Note Edge benchmark. Those require an Android build and device validation.
 
-See [engine architecture](docs/ENGINE_ARCHITECTURE.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
+See [engine architecture](docs/ENGINE_ARCHITECTURE.md), [LLM feature notes](docs/LLM_FEATURES.md), and [upstream fork research](docs/UPSTREAM_FORKS.md).
