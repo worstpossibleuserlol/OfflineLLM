@@ -1,10 +1,14 @@
 {
   "name": "offline-llm",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "OfflineLLM on-device GGUF inference core for React Native and Android",
   "main": "src/index.ts",
-  "scripts": { "typecheck": "tsc --noEmit" },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test:device": "tsc --module commonjs --moduleResolution node --target ES2022 --strict --skipLibCheck --outDir node_modules/.cache/offlinellm-test --rootDir src src/device/DeviceTuning.ts src/device/RuntimeSafety.ts src/settings/GenerationSettings.ts src/memory/KVCacheEstimate.ts src/memory/ModelFitAdvisor.ts && node --test tests/device-tuning.test.cjs",
+    "validate": "npm run typecheck && npm run test:device"
+  },
   "dependencies": {
     "@dr.pogodin/react-native-fs": "2.36.0",
     "@react-native-async-storage/async-storage": "2.2.0",
