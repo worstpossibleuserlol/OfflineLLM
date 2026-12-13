@@ -13,15 +13,11 @@ function createModelId(): string {
 export class LocalModelRegistry {
   async list(): Promise<LocalModelRecord[]> {
     const raw = await AsyncStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      return [];
-    }
+    if (!raw) return [];
 
     try {
       const value: unknown = JSON.parse(raw);
-      if (!Array.isArray(value)) {
-        return [];
-      }
+      if (!Array.isArray(value)) return [];
       return value.filter(
         (entry): entry is LocalModelRecord =>
           typeof entry === 'object' &&
@@ -42,32 +38,29 @@ export class LocalModelRegistry {
     const fileUri = toLocalFileUri(uri);
     assertGgufPath(fileUri);
 
-    const info = await loadLlamaModelInfo(fileUri);
-    const existing = await this.list();
-    const alreadyRegistered = existing.find((item) => item.uri === fileUri);
+    // Parse the GGUF header with llama.cpp. The current llama.rn declaration
+    // exposes this metadata result as Object, so don't assume undocumented keys.
+    await loadLlamaModelInfo(fileUri);
 
+    const existing = await this.list();
+    const previous = existing.find((item) => item.uri === fileUri);
     const record: LocalModelRecord = {
-      id: alreadyRegistered?.id ?? createModelId(),
+      id: previous?.id ?? createModelId(),
       name: name?.trim() || fileUri.split('/').pop() || 'Local GGUF model',
       uri: fileUri,
       sizeBytes,
-      addedAt: alreadyRegistered?.addedAt ?? new Date().toISOString(),
-      description: info.desc,
-      parameterCount: info.nParams,
-      embeddingSize: info.nEmbd,
+      addedAt: previous?.addedAt ?? new Date().toISOString(),
     };
 
-    const next = [
-      record,
-      ...existing.filter((item) => item.uri !== fileUri),
-    ];
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    await AsyncStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify([record, ...existing.filter((item) => item.uri !== fileUri)]),
+    );
     return record;
   }
 
   async remove(modelId: string): Promise<void> {
-    const existing = await this.list();
-    const next = existing.filter((item) => item.id !== modelId);
+    const next = (await this.list()).filter((item) => item.id !== modelId);
     await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   }
 
