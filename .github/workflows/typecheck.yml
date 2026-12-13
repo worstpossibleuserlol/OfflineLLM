@@ -1,4 +1,4 @@
-name: Core typecheck
+name: Core validation
 
 on:
   push:
@@ -8,12 +8,13 @@ on:
   pull_request:
     branches:
       - main
+      - integration/pocketpal-llama-cpp
 
 permissions:
   contents: read
 
 jobs:
-  typecheck:
+  validate:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
@@ -23,8 +24,7 @@ jobs:
         with:
           node-version: 22
       - name: Install dependencies
-        # RNFS declares a Windows-only optional peer at an older RN version.
-        # This Android-only project does not install react-native-windows.
+        # RNFS declares an optional Windows peer not used by this Android core.
         run: npm install --legacy-peer-deps --no-audit --no-fund
-      - name: Type-check engine
-        run: npm run typecheck
+      - name: Validate TypeScript and device safety tests
+        run: npm run validate
