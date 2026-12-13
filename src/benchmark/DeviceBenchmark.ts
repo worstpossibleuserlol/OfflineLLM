@@ -113,7 +113,9 @@ export class DeviceBenchmarkRunner {
 
     const before = await OfflineLLMNative.getHardwareInfo();
     const backendDevices = await this.engine.getAvailableBackendDevices();
-    const gpuName = findGpuDeviceName(backendDevices);
+    const gpuName = before.gpuRenderer && before.gpuRenderer !== 'unknown'
+      ? before.gpuRenderer
+      : findGpuDeviceName(backendDevices);
     const facts = toHostFacts(before, gpuName);
     const safety = assessRuntimeSafety({
       availableMemoryMB: before.availableMemoryMB,
