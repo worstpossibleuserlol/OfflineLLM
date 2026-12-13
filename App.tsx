@@ -519,7 +519,7 @@ export default function App() {
   if (!ready) {
     return (
       <SafeAreaView style={styles.screen}>
-        <StatusBar barStyle="light-content" backgroundColor="#101216" />
+        <StatusBar barStyle="light-content" />
         <View style={styles.centered}>
           <Text style={styles.brand}>OfflineLLM</Text>
           <ActivityIndicator color="#8da8ff" size="large" style={styles.loader} />
