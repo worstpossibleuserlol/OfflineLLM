@@ -4,13 +4,13 @@
 
 `LlamaEngine.loadModel()` and `loadModelForDevice()` now produce a `LoadedModelInfo` summary after native initialization. The optional `onModelLoaded` callback receives a message such as **“LLM model loaded: Qwen3 0.6B Instruct”** and structured model details. The GGUF `general.name` is preferred; the native description and filename are fallbacks.
 
-The structured summary includes architecture, recognized quantization, context metadata, parameter count, embedding size, model file size, actual GPU activation/devices, chat-template capabilities, and the effective load settings. `getEngineStatus()` exposes state and the active model name. The Android host must display the announcement because this repository still has no Android UI shell.
+The structured summary includes architecture, recognized quantization, context metadata, parameter count, embedding size, model file size, actual GPU activation/devices, chat-template capabilities, and the effective load settings. `getEngineStatus()` exposes state and the active model name. The Android app displays the loaded model identity, effective runtime configuration, and actual GPU activation.
 
 See [model loading and runtime controls](MODEL_LOADING.md).
 
 ## Offline chat history and context budgeting
 
-The Chat module includes a local ConversationStore with conversation CRUD, search, model tags, serialized writes, and plain-JSON backup import/export. Data stays in app-local AsyncStorage; the store does not upload chats. Backups are unencrypted JSON, so the Android host must save/share them only through user-selected destinations.
+The Chat module includes a local ConversationStore with conversation CRUD, search, model tags, serialized writes, and encrypted backup import/export. Chat records are encrypted with Android Keystore before being persisted in AsyncStorage. Portable backups are encrypted with PBKDF2-HMAC-SHA256 and AES-256-GCM before the Android document picker writes them. The password is never stored. There is no plain-JSON backup file flow.
 
 For long chats, LlamaEngine.generateWithContextBudget() reserves space for output and a safety margin, preserves system messages, and keeps the newest contiguous history that fits. It trims only whole older messages. An oversized system prompt or newest message blocks generation instead of silently discarding the user's latest request. The default token estimate is heuristic; supply a native tokenizer estimate when available.
 
@@ -50,11 +50,19 @@ Embedding and reranking require compatible model architectures. A normal text-ge
 
 `LlamaEngine.benchmark` calls llama.rn's native benchmark API. Label results with model hash, quantization, context/batch settings, backend, device model, Android version, and thermal/power conditions. Compare repeated runs.
 
+## Android app and native integration
+
+The app includes Chat, Models, Benchmark, and Settings screens. The Kotlin bridge reads GPU renderer strings through a temporary EGL context, CPU/RAM/storage/battery/thermal state, and uses Android document pickers for app-private GGUF import and encrypted backup files. See [ANDROID_APP.md](ANDROID_APP.md).
+
+## Optional web search
+
+Web search is opt-in. HTTPS search results are shown with source links and injected as untrusted context. On timeout, provider failure, or empty results, the app continues with the local model without web context. See [WEB_SEARCH.md](WEB_SEARCH.md).
+
 ## Downloads and catalog
 
 Hugging Face search is optional and online. Downloads use HTTPS, app-private storage, status and size checks, then ask llama.cpp to parse the GGUF header before returning a usable file.
 
-This implementation does not yet provide background-resumable downloads, authenticated private-repository downloads, or an Android UI.
+The Android app includes model import/load screens. Background-resumable downloads and authenticated private-repository downloads are not included.
 
 ## KV memory estimate
 
