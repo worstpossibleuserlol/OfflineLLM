@@ -15,6 +15,11 @@ export type AndroidHardwareInfo = {
   lowMemoryWarning: boolean;
   primaryAbi: string;
   hardwareChip: string;
+  gpuVendor: string;
+  gpuRenderer: string;
+  openGlVersion: string;
+  storageAvailableMB: number;
+  storageTotalMB: number;
 };
 
 export type ImportedGgufFile = {
