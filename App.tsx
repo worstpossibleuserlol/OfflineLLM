@@ -541,7 +541,7 @@ export default function App() {
 
   return (
     <SafeAreaView style={styles.screen}>
-      <StatusBar barStyle="light-content" backgroundColor="#101216" />
+      <StatusBar barStyle="light-content" />
       <View style={styles.header}>
         <View style={styles.headerTop}>
           <View>
