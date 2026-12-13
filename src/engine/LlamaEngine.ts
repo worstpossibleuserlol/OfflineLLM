@@ -135,7 +135,7 @@ export class LlamaEngine {
         temperature: options.temperature ?? 0.7,
         top_p: options.topP ?? 0.9,
         top_k: options.topK ?? 40,
-        repeat_penalty: options.repeatPenalty ?? 1.05,
+        penalty_repeat: options.repeatPenalty ?? 1.05,
       };
 
       const result = await context.completion(params, (event) => {
