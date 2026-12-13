@@ -41,7 +41,10 @@ export class ConversationStore {
     const encrypted = await AsyncStorage.getItem(STORAGE_KEY);
     if (encrypted) {
       const plaintext = await OfflineLLMNative.decryptLocalData(encrypted);
-      return parseStoredConversations(plaintext);
+      const conversations = parseStoredConversations(plaintext);
+      // Clean up a legacy plaintext copy left behind by an interrupted migration.
+      await AsyncStorage.removeItem(LEGACY_PLAINTEXT_STORAGE_KEY);
+      return conversations;
     }
 
     // One-time migration for installations created before local encryption.
