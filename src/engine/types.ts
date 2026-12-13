@@ -30,6 +30,8 @@ export type EngineConfig = {
 export type LoadModelOptions = Partial<EngineConfig> & {
   modelUri: string;
   onProgress?: (progress: number) => void;
+  /** Fired after native initialization, with the display-ready model identity. */
+  onModelLoaded?: (event: ModelLoadEvent) => void;
 };
 
 export type GenerateOptions = {
@@ -94,6 +96,59 @@ export type RuntimeDetails = {
   androidLibrary?: string;
   systemInfo: string;
   chat: ModelChatCapabilities;
+};
+
+export type LoadedModelInfo = {
+  modelName: string;
+  loadedMessage: string;
+  fileName: string;
+  modelUri: string;
+  loadedAt: string;
+  architecture: string | null;
+  quantization: string | null;
+  contextLength: number | null;
+  parameterCount: number;
+  parameterCountLabel: string;
+  embeddingSize: number;
+  modelSizeBytes: number;
+  gpuActive: boolean;
+  gpuDevices: string[];
+  gpuFallbackReason: string;
+  chat: ModelChatCapabilities;
+  engineConfig: EngineConfig;
+  metadata: Record<string, string | number | boolean>;
+};
+
+export type ModelLoadEvent = {
+  model: LoadedModelInfo;
+  /** Example: "LLM model loaded: Qwen3 0.6B Q4_K_M" */
+  message: string;
+};
+
+export type EngineStatus = {
+  state: EngineState;
+  modelLoaded: boolean;
+  generationInProgress: boolean;
+  generationAllowed: boolean;
+  loadedModelName: string | null;
+  activeOutputTokenLimit: number;
+  lastError: string | null;
+};
+
+export type LoraAdapterInput = {
+  path: string;
+  scaled?: number;
+};
+
+export type MultimodalSupport = {
+  vision: boolean;
+  audio: boolean;
+};
+
+export type MultimodalInitOptions = {
+  useGpu?: boolean;
+  imageMinTokens?: number;
+  imageMaxTokens?: number;
 };
 
 export type TokenCallback = (token: string) => void;
