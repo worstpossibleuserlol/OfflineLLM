@@ -6,7 +6,7 @@
   "main": "src/index.ts",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test:device": "tsc --module commonjs --moduleResolution node --target ES2022 --strict --skipLibCheck --outDir node_modules/.cache/offlinellm-test --rootDir src src/device/DeviceTuning.ts src/device/RuntimeSafety.ts src/settings/GenerationSettings.ts src/memory/KVCacheEstimate.ts src/memory/ModelFitAdvisor.ts && node --test tests/device-tuning.test.cjs",
+    "test:device": "tsc --module commonjs --moduleResolution node --target ES2022 --strict --skipLibCheck --outDir node_modules/.cache/offlinellm-test --rootDir src src/device/DeviceTuning.ts src/device/RuntimeSafety.ts src/settings/GenerationSettings.ts src/memory/KVCacheEstimate.ts src/memory/ModelFitAdvisor.ts src/engine/ModelIdentity.ts && node --test tests/device-tuning.test.cjs tests/model-identity.test.cjs",
     "validate": "npm run typecheck && npm run test:device"
   },
   "dependencies": {
