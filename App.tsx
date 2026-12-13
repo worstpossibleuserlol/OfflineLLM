@@ -956,6 +956,9 @@ export default function App() {
                 onPress={() => {
                   void engine.unloadModel().then(() => {
                     setLoadedModel(null);
+                    setMultimodalEnabled(false);
+                    setMultimodalSupport(null);
+                    setProjectorName(null);
                     setStatus('Model unloaded · native context released');
                   }).catch((error) => Alert.alert('Unload failed', errorText(error)));
                 }}
