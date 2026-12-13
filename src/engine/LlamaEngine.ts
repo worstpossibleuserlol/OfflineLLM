@@ -37,6 +37,12 @@ import type {
 
 type ModelInfo = Awaited<ReturnType<typeof loadLlamaModelInfo>>;
 
+function assertFiniteRange(value: number, label: string, min: number, max: number): void {
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new Error(`${label} must be between ${min} and ${max}.`);
+  }
+}
+
 export class LlamaEngine {
   private context: LlamaContext | null = null;
   private state: EngineState = 'idle';
@@ -57,15 +63,15 @@ export class LlamaEngine {
     return loadLlamaModelInfo(fileUri);
   }
 
-  /**
-   * Loads using the bounded plan produced by buildDeviceTuningPlan().
-   * This is an explicit convenience method; callers still supply device facts.
-   */
+  /** Loads using the bounded plan produced by buildDeviceTuningPlan(). */
   async loadModelForDevice(
     modelUri: string,
     plan: DeviceTuningPlan,
     onProgress?: (progress: number) => void,
   ): Promise<void> {
+    if (!plan.canLoadModel) {
+      throw new Error(plan.loadBlockReason ?? 'Device safety checks blocked model loading.');
+    }
     await this.loadModel({ modelUri, ...plan.engine, onProgress });
   }
 
@@ -85,30 +91,30 @@ export class LlamaEngine {
         ...options,
       };
 
-      if (!Number.isInteger(config.contextSize) || config.contextSize < 256) {
-        throw new Error('Context size must be an integer of at least 256 tokens.');
+      if (!Number.isInteger(config.contextSize) || config.contextSize < 256 || config.contextSize > 32768) {
+        throw new Error('Context size must be an integer between 256 and 32768 tokens.');
       }
-      if (!Number.isInteger(config.batchSize) || config.batchSize < 32) {
-        throw new Error('Batch size must be an integer of at least 32 tokens.');
+      if (!Number.isInteger(config.batchSize) || config.batchSize < 32 || config.batchSize > 2048) {
+        throw new Error('Batch size must be an integer between 32 and 2048 tokens.');
       }
       if (!Number.isInteger(config.microBatchSize) ||
           config.microBatchSize < 16 ||
           config.microBatchSize > config.batchSize) {
         throw new Error('Micro-batch size must be at least 16 and no larger than batch size.');
       }
-      if (!Number.isInteger(config.parallelSequences) || config.parallelSequences < 1 ||
-          config.parallelSequences > 2) {
-        throw new Error('Parallel sequences must be 1 or 2 on this mobile profile.');
+      if (!Number.isInteger(config.parallelSequences) || config.parallelSequences !== 1) {
+        throw new Error('OfflineLLM mobile inference currently supports one parallel sequence.');
       }
-      if (!Number.isInteger(config.gpuLayers) || config.gpuLayers < 0) {
-        throw new Error('GPU layer count must be a non-negative integer.');
+      if (!Number.isInteger(config.gpuLayers) || config.gpuLayers < 0 || config.gpuLayers > 999) {
+        throw new Error('GPU layer count must be an integer between 0 and 999.');
       }
       if (config.threads !== undefined &&
-          (!Number.isInteger(config.threads) || config.threads < 1)) {
-        throw new Error('Thread count must be a positive integer.');
+          (!Number.isInteger(config.threads) || config.threads < 1 || config.threads > 64)) {
+        throw new Error('Thread count must be an integer between 1 and 64.');
       }
-      if (!Number.isInteger(config.maxOutputTokens) || config.maxOutputTokens < 1) {
-        throw new Error('Maximum output tokens must be a positive integer.');
+      if (!Number.isInteger(config.maxOutputTokens) ||
+          config.maxOutputTokens < 1 || config.maxOutputTokens > 8192) {
+        throw new Error('Maximum output tokens must be an integer between 1 and 8192.');
       }
 
       this.context = await initLlama({
@@ -143,14 +149,7 @@ export class LlamaEngine {
     }
   }
 
-  /**
-   * Apply new Android thermal/memory signals from the host app. Critical
-   * pressure blocks new generations and stops an active one; a recovery
-   * snapshot restores the configured output limit.
-   */
-  async applyRuntimeSafetyAssessment(
-    assessment: RuntimeSafetyAssessment,
-  ): Promise<void> {
+  async applyRuntimeSafetyAssessment(assessment: RuntimeSafetyAssessment): Promise<void> {
     this.generationAllowed = assessment.canStartGeneration;
     this.activeMaxOutputTokens = Math.max(
       1,
@@ -182,6 +181,22 @@ export class LlamaEngine {
       throw new Error('Maximum output tokens must be a positive integer.');
     }
     const maxTokens = Math.min(requestedTokens, this.activeMaxOutputTokens);
+    const temperature = options.temperature ?? 0.7;
+    const topP = options.topP ?? 0.9;
+    const topK = options.topK ?? 40;
+    const repeatPenalty = options.repeatPenalty ?? 1.05;
+    assertFiniteRange(temperature, 'Temperature', 0, 2);
+    assertFiniteRange(topP, 'Top-P', 0.01, 1);
+    if (!Number.isInteger(topK) || topK < 0 || topK > 200) {
+      throw new Error('Top-K must be an integer between 0 and 200.');
+    }
+    assertFiniteRange(repeatPenalty, 'Repeat penalty', 0.8, 2);
+    if (options.stop && (
+      options.stop.length > 8 ||
+      options.stop.some((item) => typeof item !== 'string' || item.length === 0 || item.length > 128)
+    )) {
+      throw new Error('Stop sequences must contain at most 8 non-empty strings of 128 characters or less.');
+    }
 
     this.generationInProgress = true;
     this.state = 'generating';
@@ -189,10 +204,10 @@ export class LlamaEngine {
       const params: CompletionParams = {
         messages: toLlamaMessages(messages),
         n_predict: maxTokens,
-        temperature: options.temperature ?? 0.7,
-        top_p: options.topP ?? 0.9,
-        top_k: options.topK ?? 40,
-        penalty_repeat: options.repeatPenalty ?? 1.05,
+        temperature,
+        top_p: topP,
+        top_k: topK,
+        penalty_repeat: repeatPenalty,
         ...(options.stop ? { stop: options.stop } : {}),
         ...(options.tools ? { tools: options.tools } : {}),
         ...(options.toolChoice ? { tool_choice: options.toolChoice } : {}),
@@ -227,6 +242,7 @@ export class LlamaEngine {
 
   async clearConversationCache(): Promise<void> {
     if (!this.context) throw new Error('No GGUF model is loaded.');
+    if (this.generationInProgress) throw new Error('Stop generation before clearing the conversation cache.');
     await this.context.clearCache(false);
   }
 
@@ -272,6 +288,7 @@ export class LlamaEngine {
     repetitions?: number;
   } = {}): Promise<BenchResult> {
     if (!this.context) throw new Error('Load a GGUF model before running a benchmark.');
+    if (this.generationInProgress) throw new Error('Stop generation before benchmarking.');
     const pp = options.promptTokens ?? 128;
     const tg = options.generationTokens ?? 64;
     const pl = options.parallel ?? 1;
@@ -286,11 +303,15 @@ export class LlamaEngine {
         throw new Error(`${label} must be a positive integer.`);
       }
     }
+    if (pl !== 1 || pp > 2048 || tg > 1024 || nr > 10) {
+      throw new Error('Mobile benchmarks are limited to 1 sequence, 2048 prompt tokens, 1024 output tokens, and 10 repetitions.');
+    }
     return this.context.bench(pp, tg, pl, nr);
   }
 
   async createEmbedding(text: string, params?: EmbeddingParams): Promise<NativeEmbeddingResult> {
     if (!this.context) throw new Error('Load an embedding-capable GGUF model first.');
+    if (this.generationInProgress) throw new Error('Stop generation before running embeddings.');
     if (!text.trim()) throw new Error('Embedding input cannot be empty.');
     return this.context.embedding(text, params);
   }
@@ -301,19 +322,23 @@ export class LlamaEngine {
     params?: RerankParams,
   ): Promise<RerankResult[]> {
     if (!this.context) throw new Error('Load a reranking-capable GGUF model first.');
+    if (this.generationInProgress) throw new Error('Stop generation before reranking documents.');
     if (!query.trim() || documents.length === 0) {
       throw new Error('A query and at least one document are required.');
     }
+    if (documents.length > 128) throw new Error('Reranking is limited to 128 documents per request on mobile.');
     return this.context.rerank(query, documents, params);
   }
 
   async saveSession(filePath: string): Promise<number> {
     if (!this.context) throw new Error('Load a model before saving its inference session.');
+    if (this.generationInProgress) throw new Error('Stop generation before saving a session.');
     return this.context.saveSession(toLocalFileUri(filePath));
   }
 
   async loadSession(filePath: string): Promise<NativeSessionLoadResult> {
     if (!this.context) throw new Error('Load a model before restoring an inference session.');
+    if (this.generationInProgress) throw new Error('Stop generation before restoring a session.');
     return this.context.loadSession(toLocalFileUri(filePath));
   }
 
