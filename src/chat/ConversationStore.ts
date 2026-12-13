@@ -199,12 +199,13 @@ export class ConversationStore {
     });
   }
 
-  async exportBackup(): Promise<string> {
+  /** In-memory payload only; callers must encrypt it before writing or sharing. */
+  async createPortableBackupPayloadForEncryption(): Promise<string> {
     const conversations = await this.readAll();
     return serializeConversationBackup(conversations);
   }
 
-  importBackup(
+  restorePortableBackupPayloadAfterDecryption(
     serialized: string,
     strategy: ConversationImportStrategy = 'merge',
   ): Promise<number> {
