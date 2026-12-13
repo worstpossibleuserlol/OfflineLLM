@@ -329,6 +329,102 @@ export default function App() {
     }
   }
 
+
+  async function importMultimodalProjector(): Promise<void> {
+    if (!loadedModel || busy) {
+      Alert.alert('Load a base model first', 'Import a vision GGUF model and its matching mmproj projector after loading the base model.');
+      return;
+    }
+    try {
+      setBusy(true);
+      setStatus('Choose the matching mmproj GGUF projector…');
+      const picked = await OfflineLLMNative.pickGgufModel();
+      const initialized = await engine.initializeMultimodal(picked.uri, {
+        useGpu: loadedModel.gpuActive,
+        imageMinTokens: 256,
+        imageMaxTokens: 768,
+      });
+      if (!initialized) {
+        setMultimodalEnabled(false);
+        setMultimodalSupport(null);
+        throw new Error('The llama.cpp runtime could not initialize this projector. Check that it matches the loaded vision model.');
+      }
+      const support = await engine.getMultimodalSupport();
+      setMultimodalEnabled(true);
+      setMultimodalSupport(support);
+      setProjectorName(picked.name);
+      setStatus('Multimodal enabled · ' + (support.vision ? 'vision' : 'no vision') + (support.audio ? ' · audio' : ''));
+      if (!support.vision) {
+        Alert.alert('Projector loaded', 'This projector did not report image support. Image and video attachments remain disabled.');
+      }
+    } catch (error) {
+      const message = errorText(error);
+      setStatus(message);
+      if (!/cancelled/i.test(message)) Alert.alert('Could not enable multimodal input', message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addAttachment(kind: 'image' | 'video' | 'file'): Promise<void> {
+    if (busy) return;
+    if (attachments.length >= 4) {
+      Alert.alert('Attachment limit', 'Attach up to four items to one message.');
+      return;
+    }
+    try {
+      setStatus(kind === 'image' ? 'Choose an image…' : kind === 'video' ? 'Choose a video…' : 'Choose a text or source-code file…');
+      const picked: ImportedAttachment = kind === 'image'
+        ? await OfflineLLMNative.pickImage()
+        : kind === 'video'
+          ? await OfflineLLMNative.pickVideo()
+          : await OfflineLLMNative.pickFile();
+
+      let textContent: string | undefined;
+      if (kind === 'file') {
+        const extension = picked.name.split('.').pop()?.toLowerCase() ?? '';
+        const supported = new Set([
+          'txt', 'md', 'markdown', 'log', 'csv', 'tsv', 'json', 'yaml', 'yml',
+          'xml', 'html', 'htm', 'css', 'js', 'jsx', 'ts', 'tsx', 'mjs', 'cjs',
+          'py', 'java', 'kt', 'kts', 'c', 'h', 'cpp', 'hpp', 'rs', 'go', 'sh',
+          'sql', 'gradle', 'toml', 'ini', 'properties', 'env', 'diff', 'patch',
+        ]);
+        if (!supported.has(extension)) {
+          throw new Error('This build reads text and source-code files only. PDF and Office documents are not supported yet.');
+        }
+        if (picked.sizeBytes > 512 * 1024) {
+          throw new Error('Text and code files must be 512 KiB or smaller.');
+        }
+        textContent = await RNFS.readFile(picked.path, 'utf8');
+        if (!textContent.trim() || textContent.length > 65_536 || textContent.includes('\\u0000')) {
+          throw new Error('The selected file is empty, too large, or is not a readable text file.');
+        }
+      }
+
+      const attachment: ConversationAttachment = {
+        id: picked.id,
+        kind: picked.kind,
+        name: picked.name,
+        mimeType: picked.mimeType,
+        uri: picked.uri,
+        sizeBytes: picked.sizeBytes,
+        ...(textContent !== undefined ? { textContent } : {}),
+      };
+      setAttachments((current) => [...current, attachment]);
+      setStatus('Attached ' + picked.name + ' · ' + formatBytes(picked.sizeBytes));
+    } catch (error) {
+      const message = errorText(error);
+      if (!/cancelled/i.test(message)) {
+        setStatus(message);
+        Alert.alert('Attachment not added', message);
+      }
+    }
+  }
+
+  function removeAttachment(id: string): void {
+    setAttachments((current) => current.filter((item) => item.id !== id));
+  }
+
   async function sendMessage(): Promise<void> {
     const question = prompt.trim();
     if (!question || busy) return;
