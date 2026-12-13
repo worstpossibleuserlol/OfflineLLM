@@ -8,6 +8,14 @@ The structured summary includes architecture, recognized quantization, context m
 
 See [model loading and runtime controls](MODEL_LOADING.md).
 
+## Offline chat history and context budgeting
+
+The Chat module includes a local ConversationStore with conversation CRUD, search, model tags, serialized writes, and plain-JSON backup import/export. Data stays in app-local AsyncStorage; the store does not upload chats. Backups are unencrypted JSON, so the Android host must save/share them only through user-selected destinations.
+
+For long chats, LlamaEngine.generateWithContextBudget() reserves space for output and a safety margin, preserves system messages, and keeps the newest contiguous history that fits. It trims only whole older messages. An oversized system prompt or newest message blocks generation instead of silently discarding the user's latest request. The default token estimate is heuristic; supply a native tokenizer estimate when available.
+
+See [chat history and context budgeting](CHAT_HISTORY.md).
+
 ## Generation
 
 The engine passes messages to llama.rn and supports sampling controls, stop strings, Jinja template variables, tool schemas, and JSON response formats when the loaded model/template supports them.
