@@ -73,6 +73,7 @@ function toDeviceFacts(hardware: AndroidHardwareInfo) {
   return {
     manufacturer: hardware.manufacturer,
     model: hardware.model,
+    gpuName: hardware.gpuRenderer,
     cpuCores: hardware.cpuCores,
     totalMemoryMB: hardware.totalMemoryMB,
     availableMemoryMB: hardware.availableMemoryMB,
@@ -831,7 +832,7 @@ export default function App() {
             </View>
             <Text style={styles.detailLine}>
               {hardware
-                ? hardware.manufacturer + ' ' + hardware.model + ' · ' + hardware.cpuCores + ' CPU cores · ' + hardware.totalMemoryMB.toFixed(0) + ' MB RAM'
+                ? hardware.manufacturer + ' ' + hardware.model + ' · ' + hardware.gpuRenderer + ' · ' + hardware.cpuCores + ' CPU cores · ' + hardware.totalMemoryMB.toFixed(0) + ' MB RAM'
                 : 'Hardware telemetry unavailable'}
             </Text>
             <Text style={styles.detailLine}>
@@ -839,6 +840,7 @@ export default function App() {
                 ? 'Android API ' + hardware.androidApiLevel + ' · Battery ' + (hardware.batteryLevelPercent === null ? 'unknown' : hardware.batteryLevelPercent + '%') + ' · Thermal ' + (hardware.thermalStatus === null ? 'unknown' : hardware.thermalStatus)
                 : ''}
             </Text>
+            <Text style={styles.detailLine}>{hardware ? 'Storage free ' + hardware.storageAvailableMB.toFixed(0) + ' MB / ' + hardware.storageTotalMB.toFixed(0) + ' MB · ' + hardware.primaryAbi + ' · OpenGL ' + hardware.openGlVersion : ''}</Text>
             <ActionButton title="Refresh hardware readings" onPress={() => {
               void refreshHardware().then(() => setStatus('Hardware readings refreshed')).catch((error) => Alert.alert('Hardware unavailable', errorText(error)));
             }} secondary compact />
