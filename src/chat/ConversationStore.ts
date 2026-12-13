@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { OfflineLLMNative } from '../native/OfflineLLMNative';
 import type { ChatRole } from '../engine/types';
 import {
   createConversationMessage,
@@ -17,7 +18,8 @@ import type {
   ConversationSummary,
 } from './ConversationData';
 
-const STORAGE_KEY = '@offlinellm/conversations/v1';
+const STORAGE_KEY = '@offlinellm/conversations/encrypted/v2';
+const LEGACY_PLAINTEXT_STORAGE_KEY = '@offlinellm/conversations/v1';
 
 export type ConversationImportStrategy = 'merge' | 'replace';
 
@@ -29,20 +31,33 @@ function cloneConversation(conversation: Conversation): Conversation {
 }
 
 /**
- * Offline-only chat history. Writes are serialized so rapid token/UI callbacks
- * cannot race and overwrite a newer conversation snapshot.
+ * Offline-only chat history. Local records are encrypted by Android Keystore
+ * before they enter AsyncStorage. Writes are serialized to prevent lost updates.
  */
 export class ConversationStore {
   private writeQueue: Promise<void> = Promise.resolve();
 
   private async readAll(): Promise<Conversation[]> {
-    const serialized = await AsyncStorage.getItem(STORAGE_KEY);
-    return serialized ? parseStoredConversations(serialized) : [];
+    const encrypted = await AsyncStorage.getItem(STORAGE_KEY);
+    if (encrypted) {
+      const plaintext = await OfflineLLMNative.decryptLocalData(encrypted);
+      return parseStoredConversations(plaintext);
+    }
+
+    // One-time migration for installations created before local encryption.
+    // Plaintext is removed only after encryption and the encrypted write succeed.
+    const legacy = await AsyncStorage.getItem(LEGACY_PLAINTEXT_STORAGE_KEY);
+    if (!legacy) return [];
+    const conversations = parseStoredConversations(legacy);
+    await this.writeAll(conversations);
+    await AsyncStorage.removeItem(LEGACY_PLAINTEXT_STORAGE_KEY);
+    return conversations;
   }
 
   private async writeAll(conversations: Conversation[]): Promise<void> {
-    const serialized = serializeStoredConversations(conversations);
-    await AsyncStorage.setItem(STORAGE_KEY, serialized);
+    const plaintext = serializeStoredConversations(conversations);
+    const encrypted = await OfflineLLMNative.encryptLocalData(plaintext);
+    await AsyncStorage.setItem(STORAGE_KEY, encrypted);
   }
 
   private enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -68,7 +83,7 @@ export class ConversationStore {
     return this.enqueue(async () => {
       const conversations = await this.readAll();
       if (conversations.length >= MAX_CONVERSATIONS) {
-        throw new Error('Conversation limit reached. Export a backup or delete an older chat.');
+        throw new Error('Conversation limit reached. Export an encrypted backup or delete an older chat.');
       }
       const conversation = createConversationRecord(options);
       await this.writeAll([conversation, ...conversations]);
@@ -176,7 +191,9 @@ export class ConversationStore {
   }
 
   clear(): Promise<void> {
-    return this.enqueue(() => AsyncStorage.removeItem(STORAGE_KEY));
+    return this.enqueue(async () => {
+      await AsyncStorage.multiRemove([STORAGE_KEY, LEGACY_PLAINTEXT_STORAGE_KEY]);
+    });
   }
 
   async exportBackup(): Promise<string> {
