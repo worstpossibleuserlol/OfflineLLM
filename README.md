@@ -21,6 +21,8 @@ OfflineLLM is an Android-focused, on-device LLM runtime project. It uses PocketP
 - Load and unload local GGUF models.
 - Stream tokens, stop generation, and inspect completion status.
 - Read GGUF model metadata and model chat-template capabilities.
+- Show a loaded-model announcement (for example, “LLM model loaded: Qwen3 0.6B Instruct”) with a structured model-information summary and active runtime settings.
+- Apply/list/remove LoRA adapters and initialize supported vision/audio projector models.
 - Tool-call proposals and JSON response formats, subject to model support.
 - llama.cpp benchmarks, embeddings, reranking, and session snapshots.
 - Local model registry, optional Hugging Face catalog lookup, and HTTPS downloads.
@@ -41,7 +43,7 @@ OfflineLLM includes separate safety profiles for **Mali, Adreno, Xclipse, and un
 - Thermal and low-memory signals reduce workload or block model loading / generation when pressure is severe.
 - Model-fit advice estimates model file, KV-cache, and compute memory against a configurable safety reserve; `createModelPreflight()` can block a clearly over-budget model before native allocation.
 
-See [device tuning](docs/DEVICE_TUNING.md), [device optimization](docs/DEVICE_OPTIMIZATION.md), [Android acceleration](docs/ANDROID_ACCELERATION.md), and [generation settings](docs/GENERATION_SETTINGS.md).
+See [model loading and runtime controls](docs/MODEL_LOADING.md), [LLM features](docs/LLM_FEATURES.md), [device tuning](docs/DEVICE_TUNING.md), [device optimization](docs/DEVICE_OPTIMIZATION.md), [Android acceleration](docs/ANDROID_ACCELERATION.md), and [generation settings](docs/GENERATION_SETTINGS.md).
 
 ## Install and validate the core
 
