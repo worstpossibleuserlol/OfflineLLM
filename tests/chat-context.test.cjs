@@ -77,3 +77,13 @@ test('invalid token budgets and estimator output are rejected', () => {
 test('heuristic token estimates are positive and include message overhead', () => {
   assert.ok(estimateChatMessageTokens({ role: 'user', content: 'hello' }) > 0);
 });
+
+
+test('empty context cannot be submitted for generation', () => {
+  const result = buildChatContextBudget([], {
+    contextTokens: 512,
+    reservedOutputTokens: 128,
+  });
+  assert.equal(result.canGenerate, false);
+  assert.match(result.blockingReason, /at least one chat message/i);
+});
