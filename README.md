@@ -1,6 +1,6 @@
 # OfflineLLM
 
-OfflineLLM is an Android-focused, on-device LLM runtime project. It uses PocketPal AI's non-UI architecture patterns, the `llama.rn` native binding, and llama.cpp for local GGUF inference.
+OfflineLLM is an Android app for running GGUF language models locally with llama.cpp. It combines a React Native chat/model interface, PocketPal AI-inspired non-UI runtime architecture, a native Android hardware/security bridge, and optional internet-assisted search.
 
 **No PocketPal screens or branding are copied.** OfflineLLM owns its application layer.
 
@@ -12,7 +12,8 @@ OfflineLLM is an Android-focused, on-device LLM runtime project. It uses PocketP
 | Native inference bridge | llama.rn 0.13.0 |
 | Inference engine | llama.cpp / ggml |
 | Model format | GGUF |
-| Native bridge | TurboModule + JSI |
+| Native inference bridge | TurboModule + JSI (`llama.rn`) |
+| Android integration | Kotlin native module + Android Keystore |
 | Model storage | App-private Android storage |
 | Local preferences | AsyncStorage |
 
@@ -20,7 +21,10 @@ OfflineLLM is an Android-focused, on-device LLM runtime project. It uses PocketP
 
 - Load and unload local GGUF models.
 - Stream tokens, stop generation, and inspect completion status.
-- Keep offline chat history with search, rename, delete, and JSON backup import/export.
+- Keep offline chat history with search, rename, delete, and password-encrypted backup import/export.
+- Encrypt chat history at rest with an Android Keystore AES-256-GCM key; encrypt portable backups with PBKDF2-HMAC-SHA256 and AES-256-GCM.
+- Optionally search the web over HTTPS when internet is available, show source links, and fall back to local-only inference when search fails.
+- Use the Android app screens for Chat, Models, Benchmark, and Settings.
 - Build context-safe prompts that trim older whole messages while preserving system instructions and the newest request.
 - Read GGUF model metadata and model chat-template capabilities.
 - Show a loaded-model announcement (for example, “LLM model loaded: Qwen3 0.6B Instruct”) with a structured model-information summary and active runtime settings.
@@ -45,7 +49,7 @@ OfflineLLM includes separate safety profiles for **Mali, Adreno, Xclipse, and un
 - Thermal and low-memory signals reduce workload or block model loading / generation when pressure is severe.
 - Model-fit advice estimates model file, KV-cache, and compute memory against a configurable safety reserve; `createModelPreflight()` can block a clearly over-budget model before native allocation.
 
-See [chat history and context budgeting](docs/CHAT_HISTORY.md), [model loading and runtime controls](docs/MODEL_LOADING.md), [LLM features](docs/LLM_FEATURES.md), [device tuning](docs/DEVICE_TUNING.md), [device optimization](docs/DEVICE_OPTIMIZATION.md), [Android acceleration](docs/ANDROID_ACCELERATION.md), and [generation settings](docs/GENERATION_SETTINGS.md).
+See [Android app](docs/ANDROID_APP.md), [security and encrypted backups](docs/SECURITY_AND_BACKUPS.md), [optional web search](docs/WEB_SEARCH.md), [physical device benchmarks](docs/DEVICE_BENCHMARKS.md), [chat history and context budgeting](docs/CHAT_HISTORY.md), [model loading and runtime controls](docs/MODEL_LOADING.md), [LLM features](docs/LLM_FEATURES.md), [device tuning](docs/DEVICE_TUNING.md), [device optimization](docs/DEVICE_OPTIMIZATION.md), [Android acceleration](docs/ANDROID_ACCELERATION.md), and [generation settings](docs/GENERATION_SETTINGS.md).
 
 ## Install and validate the core
 
@@ -58,21 +62,19 @@ npm run validate
 
 Keep dependency lifecycle scripts enabled: llama.rn downloads its matching native artifacts during installation and verifies their SHA-256 hashes. Disabling dependency scripts can leave the native library unavailable.
 
-The llama.rn Android package requires React Native's New Architecture. A future Android host project must enable it and configure the native module according to upstream Android build instructions.
+The llama.rn Android package requires React Native's New Architecture. The Android app module enables it, registers the OfflineLLM Kotlin bridge, and targets arm64-v8a and x86_64. See [Android app build instructions](docs/ANDROID_APP.md).
 
-## Android host contract
+## Native Android integration
 
-The eventual Android host must provide GPU/CPU identifiers, CPU cores, total and available RAM, Android API level, battery saver state, battery percentage, charging state, thermal status, and low-memory callbacks.
+The Kotlin bridge reads the real OpenGL GPU vendor/renderer, CPU count, memory, internal storage, Android API level, battery and charging state, power-saver state, thermal status, and low-memory state. GGUF import uses Android's system document picker and copies selected models into app-private storage.
 
-The host must call `DeviceTuningService.createPlan()`, display the resulting device profile and warnings, respect `canLoadModel`, and load through `LlamaEngine.loadModelForDevice()`. After loading, display actual `getRuntimeDetails().gpuActive` and `gpuDevices`; never present a requested backend as proof of active acceleration.
-
-The host should call `GenerationSettingsStore.get()` and `toGenerateOptions()` to apply saved generation preferences to chat requests.
+The app runs device preflight before model loading and uses the actual llama.rn backend report to determine whether GPU acceleration is active. GPU names alone never enable offload.
 
 ## Current status
 
-This branch contains a typed LLM core, native llama.rn integration, GGUF registry/downloader utilities, prompt and retrieval helpers, offline conversation history and backup, context-window budgeting, device-aware resource planning, persisted device/generation preferences, model-fit advice, and automated regression tests.
+This branch includes the Android Chat/Models/Benchmark/Settings UI, native telemetry and document picker, Keystore-encrypted local chat storage, password-encrypted portable backups, optional web search, imported-model device benchmarks, model registry/downloader, prompt/retrieval helpers, context-window budgeting, and automated validation.
 
-It does **not** yet include a complete Android application shell, native Android hardware/thermal/battery bridge, custom Mali Vulkan build, distributable APK, or Infinix Note Edge benchmark results. Those require native host integration and physical-device validation.
+Custom Mali Vulkan native artifacts are not included. Physical-device benchmark results are not prefilled: import a model, open Benchmark, and run the test on the phone to record actual results. A CI APK is not considered available until the Android workflow successfully builds and uploads its artifact.
 
 ## License and upstream notices
 
