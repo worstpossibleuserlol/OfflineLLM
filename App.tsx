@@ -124,6 +124,8 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('Chat');
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [chatSearch, setChatSearch] = useState('');
   const [status, setStatus] = useState('Starting OfflineLLM…');
   const [models, setModels] = useState<LocalModelRecord[]>([]);
   const [chats, setChats] = useState<ConversationSummary[]>([]);
@@ -331,6 +333,7 @@ export default function App() {
     }
 
     setBusy(true);
+    setGenerating(true);
     setPrompt('');
     setStreamingText('');
     setWebSources([]);
@@ -400,6 +403,7 @@ export default function App() {
       setStatus(errorText(error));
       Alert.alert('Generation failed', errorText(error));
     } finally {
+      setGenerating(false);
       setBusy(false);
     }
   }
@@ -588,9 +592,34 @@ export default function App() {
           {showChatList ? (
             <View style={styles.chatHistoryPanel}>
               <Text style={styles.cardTitle}>Recent conversations</Text>
+              <TextInput
+                value={chatSearch}
+                onChangeText={setChatSearch}
+                placeholder="Search saved chats…"
+                placeholderTextColor="#727b8a"
+                style={styles.field}
+              />
               <ScrollView style={{ maxHeight: 180 }}>
-                {chats.map((chat) => (
-                  <Pressable key={chat.id} onPress={() => void selectChat(chat.id)} style={styles.historyRow}>
+                {chats.filter((chat) => !chatSearch.trim() ||
+                  (chat.title + ' ' + chat.preview).toLowerCase().includes(chatSearch.trim().toLowerCase())
+                ).map((chat) => (
+                  <Pressable
+                    key={chat.id}
+                    onPress={() => void selectChat(chat.id)}
+                    onLongPress={() => Alert.alert('Delete conversation?', chat.title, [
+                      { text: 'Cancel', style: 'cancel' },
+                      { text: 'Delete', style: 'destructive', onPress: () => {
+                        void conversationStore.remove(chat.id).then(async () => {
+                          if (conversationId === chat.id) {
+                            const next = await conversationStore.create({ modelName: loadedModel?.modelName ?? null });
+                            setConversationId(next.id);
+                            setMessages([]);
+                          }
+                          await refreshChats();
+                        }).catch((error) => Alert.alert('Delete failed', errorText(error)));
+                      } },
+                    ])}
+                    style={styles.historyRow}>
                     <View style={{ flex: 1 }}>
                       <Text style={styles.historyTitle} numberOfLines={1}>{chat.title}</Text>
                       <Text style={styles.muted} numberOfLines={1}>{chat.preview || 'Empty conversation'}</Text>
@@ -600,6 +629,7 @@ export default function App() {
                 ))}
                 {chats.length === 0 ? <Text style={styles.muted}>No saved conversations.</Text> : null}
               </ScrollView>
+              <Text style={styles.muted}>Long-press a chat to delete it.</Text>
             </View>
           ) : null}
 
@@ -661,13 +691,24 @@ export default function App() {
               style={styles.composerInput}
               maxLength={65_536}
             />
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => void sendMessage()}
-              disabled={busy || !prompt.trim()}
-              style={[styles.sendButton, (busy || !prompt.trim()) && styles.buttonDisabled]}>
-              {busy ? <ActivityIndicator color="#101216" /> : <Text style={styles.sendText}>Send</Text>}
-            </Pressable>
+            {generating ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  void engine.stopGeneration().then(() => setStatus('Generation stop requested.'));
+                }}
+                style={[styles.sendButton, styles.stopButton]}>
+                <Text style={styles.sendText}>Stop</Text>
+              </Pressable>
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => void sendMessage()}
+                disabled={busy || !prompt.trim()}
+                style={[styles.sendButton, (busy || !prompt.trim()) && styles.buttonDisabled]}>
+                {busy ? <ActivityIndicator color="#101216" /> : <Text style={styles.sendText}>Send</Text>}
+              </Pressable>
+            )}
           </View>
           <Text style={styles.privacyHint}>
             {webEnabled
@@ -964,6 +1005,7 @@ const styles = StyleSheet.create({
   composer: { flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: 12, paddingTop: 8, gap: 8, borderTopWidth: 1, borderTopColor: '#252b35' },
   composerInput: { flex: 1, minHeight: 46, maxHeight: 130, color: '#f1f4f9', backgroundColor: '#1b2029', borderRadius: 12, paddingHorizontal: 13, paddingVertical: 11, fontSize: 14 },
   sendButton: { height: 46, minWidth: 64, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: '#adc0ff', paddingHorizontal: 12 },
+  stopButton: { backgroundColor: '#b84958' },
   sendText: { color: '#111827', fontSize: 13, fontWeight: '900' },
   privacyHint: { color: '#707b8b', fontSize: 10, textAlign: 'center', paddingVertical: 6, paddingHorizontal: 8 },
   pageContent: { padding: 14, gap: 12, paddingBottom: 30 },
