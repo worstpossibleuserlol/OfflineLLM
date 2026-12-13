@@ -129,6 +129,7 @@ export function normalizeConversation(value: unknown): Conversation | null {
       content.length > MAX_MESSAGE_CHARS || !messageCreatedAt
     ) return null;
 
+    if (messages.some((existing) => existing.id === messageId)) return null;
     messages.push({
       id: messageId,
       role,
@@ -169,6 +170,11 @@ export function parseStoredConversations(serialized: string): Conversation[] {
   const conversations = envelope.conversations.map(normalizeConversation);
   if (conversations.some((item) => item === null)) {
     throw new Error('Stored conversation data contains an invalid record; it was not overwritten.');
+  }
+  const ids = new Set<string>();
+  for (const conversation of conversations as Conversation[]) {
+    if (ids.has(conversation.id)) throw new Error('Stored conversation data contains duplicate IDs.');
+    ids.add(conversation.id);
   }
   return conversations as Conversation[];
 }
@@ -226,6 +232,11 @@ export function parseConversationBackup(serialized: string): Conversation[] {
   const conversations = backup.conversations.map(normalizeConversation);
   if (conversations.some((item) => item === null)) {
     throw new Error('Conversation backup contains an invalid conversation or message.');
+  }
+  const ids = new Set<string>();
+  for (const conversation of conversations as Conversation[]) {
+    if (ids.has(conversation.id)) throw new Error('Conversation backup contains duplicate conversation IDs.');
+    ids.add(conversation.id);
   }
   return conversations as Conversation[];
 }
