@@ -15,6 +15,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import android.os.StatFs
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -49,6 +50,13 @@ class OfflineLLMNativeModule(
     private const val REQUEST_PICK_GGUF = 7811
     private const val REQUEST_PICK_BACKUP = 7812
     private const val REQUEST_SAVE_BACKUP = 7813
+    private const val REQUEST_PICK_IMAGE = 7814
+    private const val REQUEST_PICK_VIDEO = 7815
+    private const val REQUEST_PICK_FILE = 7816
+
+    private const val MAX_IMAGE_ATTACHMENT_BYTES = 20L * 1024L * 1024L
+    private const val MAX_VIDEO_ATTACHMENT_BYTES = 50L * 1024L * 1024L
+    private const val MAX_TEXT_ATTACHMENT_BYTES = 512L * 1024L
 
     private const val LOCAL_KEY_ALIAS = "offline-llm-conversation-v1"
     private const val PORTABLE_ITERATIONS = 210_000
@@ -221,6 +229,55 @@ class OfflineLLMNativeModule(
     launchPicker(REQUEST_PICK_GGUF, promise, intent)
   }
 
+  /** Android's Photo Picker/Storage Access Framework grants access only to selected media. */
+  @ReactMethod
+  fun pickImage(promise: Promise) {
+    val intent = mediaPickerIntent("image/*")
+    launchPicker(REQUEST_PICK_IMAGE, promise, intent)
+  }
+
+  @ReactMethod
+  fun pickVideo(promise: Promise) {
+    val intent = mediaPickerIntent("video/*")
+    launchPicker(REQUEST_PICK_VIDEO, promise, intent)
+  }
+
+  @ReactMethod
+  fun pickFile(promise: Promise) {
+    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+      addCategory(Intent.CATEGORY_OPENABLE)
+      type = "*/*"
+      putExtra(
+        Intent.EXTRA_MIME_TYPES,
+        arrayOf(
+          "text/*",
+          "application/json",
+          "application/xml",
+          "application/javascript",
+          "application/x-yaml",
+          "application/csv",
+        ),
+      )
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    launchPicker(REQUEST_PICK_FILE, promise, intent)
+  }
+
+  private fun mediaPickerIntent(mimeType: String): Intent {
+    return if (Build.VERSION.SDK_INT >= 33) {
+      Intent(MediaStore.ACTION_PICK_IMAGES).apply {
+        type = mimeType
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+    } else {
+      Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = mimeType
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+    }
+  }
+
   @ReactMethod
   fun pickEncryptedBackup(promise: Promise) {
     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -308,6 +365,15 @@ class OfflineLLMNativeModule(
             writeEncryptedBackup(uri, payload)
             resolveOnUi(pending.promise, true)
           }
+          REQUEST_PICK_IMAGE, REQUEST_PICK_VIDEO, REQUEST_PICK_FILE -> {
+            val expectedKind = when (requestCode) {
+              REQUEST_PICK_IMAGE -> "image"
+              REQUEST_PICK_VIDEO -> "video"
+              else -> "file"
+            }
+            val picked = copyAttachmentIntoPrivateStorage(uri, expectedKind)
+            resolveOnUi(pending.promise, picked)
+          }
         }
       } catch (error: Exception) {
         rejectOnUi(pending.promise, "E_DOCUMENT", error.message ?: "Document operation failed.", error)
@@ -341,6 +407,102 @@ class OfflineLLMNativeModule(
       } else null
     } finally {
       cursor?.close()
+    }
+  }
+
+  private fun copyAttachmentIntoPrivateStorage(uri: Uri, expectedKind: String): com.facebook.react.bridge.WritableMap {
+    val originalName = queryDisplayName(uri)
+      ?: throw IllegalArgumentException("The selected item has no readable filename.")
+    val extension = originalName.substringAfterLast('.', "").lowercase()
+    val detectedMime = appContext.contentResolver.getType(uri)
+      ?: when (extension) {
+        "jpg", "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        "mp4", "m4v" -> "video/mp4"
+        "mov" -> "video/quicktime"
+        "webm" -> "video/webm"
+        "txt", "md", "log" -> "text/plain"
+        "json" -> "application/json"
+        "csv" -> "text/csv"
+        else -> "application/octet-stream"
+      }
+    val actualKind = when {
+      detectedMime.startsWith("image/") -> "image"
+      detectedMime.startsWith("video/") -> "video"
+      else -> "file"
+    }
+    if (actualKind != expectedKind) {
+      throw IllegalArgumentException("The selected item is not a $expectedKind attachment.")
+    }
+
+    val supportedTextExtensions = setOf(
+      "txt", "md", "markdown", "log", "csv", "tsv", "json", "yaml", "yml",
+      "xml", "html", "htm", "css", "js", "jsx", "ts", "tsx", "mjs", "cjs",
+      "py", "java", "kt", "kts", "c", "h", "cpp", "hpp", "rs", "go", "sh",
+      "sql", "gradle", "toml", "ini", "properties", "env", "diff", "patch",
+    )
+    if (expectedKind == "file" && extension !in supportedTextExtensions) {
+      throw IllegalArgumentException(
+        "This build reads text and source-code files only. PDF and Office documents are not supported yet.",
+      )
+    }
+
+    val maximumBytes = when (expectedKind) {
+      "image" -> MAX_IMAGE_ATTACHMENT_BYTES
+      "video" -> MAX_VIDEO_ATTACHMENT_BYTES
+      else -> MAX_TEXT_ATTACHMENT_BYTES
+    }
+    val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+      .takeLast(180)
+      .ifBlank { "attachment.$extension" }
+
+    val directory = File(appContext.filesDir, "attachments")
+    if (!directory.exists() && !directory.mkdirs()) {
+      throw IllegalStateException("Could not create app-private attachment storage.")
+    }
+    val destination = File(directory, UUID.randomUUID().toString() + "_" + safeName)
+    val input = appContext.contentResolver.openInputStream(uri)
+      ?: throw IllegalStateException("Android could not open the selected attachment.")
+    try {
+      input.use { source ->
+        FileOutputStream(destination).use { output ->
+          val buffer = ByteArray(64 * 1024)
+          var total = 0L
+          while (true) {
+            val count = source.read(buffer)
+            if (count < 0) break
+            if (count == 0) continue
+            total += count
+            if (total > maximumBytes) {
+              throw IllegalArgumentException(
+                when (expectedKind) {
+                  "image" -> "Images must be 20 MiB or smaller."
+                  "video" -> "Videos must be 50 MiB or smaller."
+                  else -> "Text and code files must be 512 KiB or smaller."
+                },
+              )
+            }
+            output.write(buffer, 0, count)
+          }
+          output.fd.sync()
+        }
+      }
+      val finalSize = destination.length()
+      if (finalSize <= 0L) throw IllegalArgumentException("The selected attachment is empty.")
+      val result = Arguments.createMap()
+      result.putString("id", destination.name.substringBefore('_'))
+      result.putString("kind", expectedKind)
+      result.putString("name", safeName)
+      result.putString("mimeType", detectedMime)
+      result.putString("uri", "file://" + destination.absolutePath)
+      result.putString("path", destination.absolutePath)
+      result.putDouble("sizeBytes", finalSize.toDouble())
+      return result
+    } catch (error: Exception) {
+      if (destination.exists()) destination.delete()
+      throw error
     }
   }
 
