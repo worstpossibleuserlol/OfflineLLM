@@ -19,14 +19,12 @@ import android.provider.OpenableColumns
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import com.facebook.react.ReactActivity
 import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
-import com.facebook.react.bridge.WritableMap
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -140,12 +138,13 @@ class OfflineLLMNativeModule(
 
   /** Read actual GL renderer strings using a temporary off-screen ES2 context. */
   private fun readGpuInfo(): Triple<String, String, String> {
-    var display: EGLDisplay? = null
-    var surface: EGLSurface? = null
-    var context: android.opengl.EGLContext? = null
+    var trackedDisplay: EGLDisplay? = null
+    var trackedSurface: EGLSurface? = null
+    var trackedContext: android.opengl.EGLContext? = null
     var initialized = false
     try {
-      display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+      val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+      trackedDisplay = display
       if (display == EGL14.EGL_NO_DISPLAY) return Triple("unknown", "unknown", "unknown")
       val versions = IntArray(2)
       initialized = EGL14.eglInitialize(display, versions, 0, versions, 1)
@@ -165,15 +164,18 @@ class OfflineLLMNativeModule(
           count[0] == 0) return Triple("unknown", "unknown", "unknown")
       val config = configs[0] ?: return Triple("unknown", "unknown", "unknown")
 
-      context = EGL14.eglCreateContext(
+      val context = EGL14.eglCreateContext(
         display, config, EGL14.EGL_NO_CONTEXT,
         intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0,
       )
+      trackedContext = context
       if (context == EGL14.EGL_NO_CONTEXT) return Triple("unknown", "unknown", "unknown")
-      surface = EGL14.eglCreatePbufferSurface(
+
+      val surface = EGL14.eglCreatePbufferSurface(
         display, config,
         intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0,
       )
+      trackedSurface = surface
       if (surface == EGL14.EGL_NO_SURFACE ||
           !EGL14.eglMakeCurrent(display, surface, surface, context)) {
         return Triple("unknown", "unknown", "unknown")
@@ -187,13 +189,16 @@ class OfflineLLMNativeModule(
     } catch (_: Exception) {
       return Triple("unknown", "unknown", "unknown")
     } finally {
+      val display = trackedDisplay
       if (display != null && display != EGL14.EGL_NO_DISPLAY && initialized) {
         EGL14.eglMakeCurrent(
           display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT,
         )
+        val surface = trackedSurface
         if (surface != null && surface != EGL14.EGL_NO_SURFACE) {
           EGL14.eglDestroySurface(display, surface)
         }
+        val context = trackedContext
         if (context != null && context != EGL14.EGL_NO_CONTEXT) {
           EGL14.eglDestroyContext(display, context)
         }
