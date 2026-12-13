@@ -223,12 +223,7 @@ function resolveEffectiveMode(
   return facts.powerSaveMode === true || lowBattery ? 'battery' : settings.mode;
 }
 
-/**
- * Produces conservative mobile settings. GPU vendor detection never enables an
- * accelerator by itself: a matching backend must be present in llama.rn's
- * compiled-backend inventory, free RAM must be known, and thermal state must
- * be safe. The host remains responsible for supplying fresh Android signals.
- */
+/** Produce conservative mobile limits; GPU names alone never enable offload. */
 export function buildDeviceTuningPlan(
   facts: DeviceHardwareSnapshot,
   settings: DevicePerformanceSettings = DEFAULT_DEVICE_PERFORMANCE_SETTINGS,
@@ -249,28 +244,28 @@ export function buildDeviceTuningPlan(
   const warnings: string[] = [];
   const reasons: string[] = [];
 
+  const enoughUsableMemoryToLoad = usableMemoryMB === null || usableMemoryMB >= 512;
   const canLoadModel =
     facts.lowMemoryWarning !== true &&
     (availableMemoryMB === null || availableMemoryMB >= 512) &&
+    enoughUsableMemoryToLoad &&
     (thermal === null || thermal < 4);
   const loadBlockReason = !canLoadModel
     ? facts.lowMemoryWarning === true
       ? 'Android reported a low-memory callback. Free memory or close other apps before loading a model.'
       : availableMemoryMB !== null && availableMemoryMB < 512
         ? 'Less than 512 MB of available RAM was reported. Model loading is blocked to reduce the risk of an out-of-memory crash.'
-        : 'Android reported critical thermal pressure. Allow the device to cool before loading a model.'
+        : usableMemoryMB !== null && usableMemoryMB < 512
+          ? 'Available RAM is below the configured Android memory reserve plus a 512 MB working budget. Free memory or lower the reserve before loading.'
+          : 'Android reported critical thermal pressure. Allow the device to cool before loading a model.'
     : null;
 
   if (availableMemoryMB === null) {
-    warnings.push('Available RAM is unknown. CPU inference remains available, but GPU offload is disabled until Android reports memory headroom.');
+    warnings.push('Available RAM is unknown. CPU inference uses conservative limits, but GPU offload is disabled until Android reports memory headroom.');
   }
   if (facts.lowMemoryWarning === true) warnings.push('Android reported memory pressure; do not load another model.');
-  if (thermal !== null && thermal >= 2) {
-    warnings.push('Thermal pressure is elevated. Workload limits have been reduced.');
-  }
-  if (thermal === null) {
-    warnings.push('Thermal status is unavailable. GPU offload is blocked by the default safety policy.');
-  }
+  if (thermal !== null && thermal >= 2) warnings.push('Thermal pressure is elevated. Workload limits have been reduced.');
+  if (thermal === null) warnings.push('Thermal status is unavailable. GPU offload is blocked by the default safety policy.');
 
   const modeContextCap =
     effectiveMode === 'battery' ? 2048 :
@@ -283,22 +278,16 @@ export function buildDeviceTuningPlan(
 
   const maxContext = maxContextForMemory(memory.tier, usableMemoryMB);
   const maxBatch = maxBatchForMemory(memory.tier, usableMemoryMB);
-  const contextSize = Math.max(512, Math.min(
-    settings.preferredContextTokens, maxContext, thermalContextCap,
-  ));
-  const batchSize = Math.max(32, Math.min(
-    settings.preferredBatchTokens, maxBatch, thermalBatchCap,
-  ));
+  const contextSize = Math.max(512, Math.min(settings.preferredContextTokens, maxContext, thermalContextCap));
+  const batchSize = Math.max(32, Math.min(settings.preferredBatchTokens, maxBatch, thermalBatchCap));
   const microBatchSize = Math.max(16, Math.min(
     settings.preferredMicroBatchTokens,
     batchSize,
     effectiveMode === 'battery' || (thermal !== null && thermal >= 3) ? 32 : 128,
   ));
 
-  const cpuCores = Number.isInteger(facts.cpuCores) && facts.cpuCores! > 0
-    ? facts.cpuCores! : 4;
-  const modeThreadCap = effectiveMode === 'battery' ? 2 :
-    effectiveMode === 'balanced' ? 4 : 6;
+  const cpuCores = Number.isInteger(facts.cpuCores) && facts.cpuCores! > 0 ? facts.cpuCores! : 4;
+  const modeThreadCap = effectiveMode === 'battery' ? 2 : effectiveMode === 'balanced' ? 4 : 6;
   const thermalThreadCap = thermal !== null && thermal >= 3 ? 2 : modeThreadCap;
   const threads = Math.max(1, Math.min(
     settings.cpuThreads ?? Math.max(1, cpuCores - 1),
@@ -306,40 +295,29 @@ export function buildDeviceTuningPlan(
     cpuCores,
   ));
 
-  if (family === 'adreno') {
-    if (!matching.available) {
-      warnings.push('No compatible Adreno 700+ OpenCL device was reported by the installed native runtime; CPU inference will be used.');
-    } else {
-      reasons.push('A matching Adreno 700+ OpenCL backend was reported by llama.rn.');
-    }
+  if (family === 'adreno' && !matching.available) {
+    warnings.push('No compatible Adreno 700+ OpenCL device was reported by the installed native runtime; CPU inference will be used.');
+  } else if (family === 'adreno') {
+    reasons.push('A matching Adreno 700+ OpenCL backend was reported by llama.rn.');
+  } else if (family === 'mali' && !matching.available) {
+    warnings.push('No Mali Vulkan backend was reported by the installed native runtime; tuned CPU inference will be used.');
   } else if (family === 'mali') {
-    if (!matching.available) {
-      warnings.push('No Mali Vulkan backend was reported by the installed native runtime; tuned CPU inference will be used.');
-    } else {
-      reasons.push('A matching Mali Vulkan backend was reported by llama.rn.');
-    }
+    reasons.push('A matching Mali Vulkan backend was reported by llama.rn.');
   } else if (family !== 'unknown') {
     warnings.push('This GPU family has no validated acceleration profile; CPU inference will be used.');
   } else {
     warnings.push('GPU family could not be identified; CPU inference will be used.');
   }
 
-  const minimumGpuFreeMemoryMB = Math.max(
-    2048, Math.min(8192, Math.floor(settings.minimumGpuFreeMemoryMB)),
-  );
+  const minimumGpuFreeMemoryMB = Math.max(2048, Math.min(8192, Math.floor(settings.minimumGpuFreeMemoryMB)));
   const enoughMemoryForGpu = availableMemoryMB !== null &&
     availableMemoryMB >= minimumGpuFreeMemoryMB &&
     usableMemoryMB !== null && usableMemoryMB >= 1024;
   const coolEnoughForGpu = thermal !== null
     ? thermal <= 1
     : settings.requireThermalSignalForGpu !== true;
-  const gpuOffloadEnabled =
-    settings.enableGpuOffload &&
-    settings.gpuLayers > 0 &&
-    matching.available &&
-    enoughMemoryForGpu &&
-    coolEnoughForGpu &&
-    canLoadModel;
+  const gpuOffloadEnabled = settings.enableGpuOffload && settings.gpuLayers > 0 &&
+    matching.available && enoughMemoryForGpu && coolEnoughForGpu && canLoadModel;
 
   const layerSafetyCap = family === 'mali' ? 8 : 16;
   const effectiveGpuLayers = gpuOffloadEnabled
@@ -384,9 +362,7 @@ export function buildDeviceTuningPlan(
           ? Math.min(settings.maxOutputTokens, 192)
           : settings.maxOutputTokens;
 
-  if (lowMemoryBuffers) {
-    reasons.push('Memory-saving tensor-buffer mode enabled; prompt processing may be slower.');
-  }
+  if (lowMemoryBuffers) reasons.push('Memory-saving tensor-buffer mode enabled; prompt processing may be slower.');
 
   const engine: EngineConfig = {
     contextSize,
@@ -409,9 +385,7 @@ export function buildDeviceTuningPlan(
     family === 'mali' ? (gpuOffloadEnabled ? 'mali-vulkan' : 'mali-cpu') :
     family === 'xclipse' ? 'xclipse-cpu' : 'generic-cpu';
 
-  if (gpuOffloadEnabled) {
-    reasons.push('GPU offload is enabled only for a backend reported by the installed native runtime and after RAM/thermal checks.');
-  }
+  if (gpuOffloadEnabled) reasons.push('GPU offload is enabled only for a runtime-reported backend after RAM and thermal checks.');
 
   return {
     gpuFamily: family,
