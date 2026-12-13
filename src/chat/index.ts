@@ -13,6 +13,7 @@ export type {
 } from './ConversationStore';
 export type {
   Conversation,
+  ConversationAttachment,
   ConversationMessage,
   ConversationSummary,
 } from './ConversationData';
