@@ -71,3 +71,18 @@ test('corrupt storage and unsupported backups fail closed', () => {
     conversations: [],
   })), /unsupported/i);
 });
+
+
+test('duplicate message and conversation IDs are rejected', () => {
+  const duplicateMessage = {
+    ...validConversation,
+    messages: [validConversation.messages[0], validConversation.messages[0]],
+  };
+  assert.equal(normalizeConversation(duplicateMessage), null);
+
+  const envelope = JSON.stringify({
+    version: 1,
+    conversations: [validConversation, validConversation],
+  });
+  assert.throws(() => parseStoredConversations(envelope), /duplicate IDs/i);
+});
