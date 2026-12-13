@@ -14,7 +14,7 @@ Import defaults to merge: matching conversation IDs keep whichever record has th
 
 buildChatContextBudget() keeps all system messages and the newest contiguous history that fits the configured input budget. It reserves output tokens and an additional safety margin. It trims only whole messages; it never cuts a message in half or silently removes an oversized newest request. When the system prompt or newest message cannot fit, it returns canGenerate=false with a blocking reason.
 
-LlamaEngine.generateWithContextBudget() uses the active model's configured context size, runs the budgeter, and then calls normal generation. It returns both the generation result and a context summary, including how many older messages were dropped.
+LlamaEngine.generateWithContextBudget() uses the active model's configured context size, reserves output tokens and a safety margin, and caps the requested output allowance when needed to leave room for input. It then calls normal generation and returns both the generation result and a context summary, including how many older messages were dropped.
 
 The default token estimate is a heuristic based on message length and role overhead. It is not the model's tokenizer and can be inaccurate, particularly for code, non-English text, and unusual tokenizers. Hosts should pass a native tokenizer-backed estimateTokens callback to buildChatContextBudget() when one is available. The utility is a context-window guard, not a guarantee against all native memory pressure.
 
