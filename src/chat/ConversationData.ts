@@ -8,9 +8,20 @@ export const MAX_TITLE_CHARS = 120;
 export const MAX_STORE_CHARS = 8 * 1024 * 1024;
 export const MAX_BACKUP_CHARS = 8 * 1024 * 1024;
 
+export type ConversationAttachment = {
+  id: string;
+  kind: 'image' | 'video' | 'file';
+  name: string;
+  mimeType: string;
+  uri: string;
+  sizeBytes: number;
+  textContent?: string;
+};
+
 export type ConversationMessage = ChatMessage & {
   id: string;
   createdAt: string;
+  attachments?: ConversationAttachment[];
 };
 
 export type Conversation = {
@@ -53,6 +64,43 @@ function validTimestamp(value: unknown): string | null {
   return value;
 }
 
+function normalizeAttachments(value: unknown): ConversationAttachment[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.length > 6) return null;
+  const result: ConversationAttachment[] = [];
+  for (const raw of value) {
+    const item = record(raw);
+    const id = nonEmptyString(item?.id, 160);
+    const kind = item?.kind;
+    const name = nonEmptyString(item?.name, 255);
+    const mimeType = nonEmptyString(item?.mimeType, 160);
+    const uri = nonEmptyString(item?.uri, 2048);
+    const sizeBytes = item?.sizeBytes;
+    const textContent = item?.textContent;
+    if (
+      !item || !id || !['image', 'video', 'file'].includes(String(kind)) ||
+      !name || !mimeType || !uri || !uri.startsWith('file://') ||
+      typeof sizeBytes !== 'number' || !Number.isFinite(sizeBytes) ||
+      sizeBytes <= 0 || sizeBytes > 50 * 1024 * 1024
+    ) return null;
+    if (kind === 'file') {
+      if (typeof textContent !== 'string' || textContent.length === 0 || textContent.length > 65_536) return null;
+    } else if (textContent !== undefined) {
+      return null;
+    }
+    result.push({
+      id,
+      kind: kind as ConversationAttachment['kind'],
+      name,
+      mimeType,
+      uri,
+      sizeBytes,
+      ...(kind === 'file' ? { textContent: textContent as string } : {}),
+    });
+  }
+  return result;
+}
+
 function validRole(value: unknown): value is ChatRole {
   return value === 'system' || value === 'user' || value === 'assistant';
 }
@@ -65,13 +113,22 @@ export function createConversationMessage(
   role: ChatRole,
   content: string,
   createdAt = new Date().toISOString(),
+  attachments: ConversationAttachment[] = [],
 ): ConversationMessage {
   if (!validRole(role)) throw new Error('Message role must be system, user, or assistant.');
   if (typeof content !== 'string' || content.trim().length === 0 || content.length > MAX_MESSAGE_CHARS) {
     throw new Error('Message content must be non-empty and no longer than 65,536 characters.');
   }
   if (!Number.isFinite(Date.parse(createdAt))) throw new Error('Message timestamp is invalid.');
-  return { id: makeId('message'), role, content, createdAt };
+  const normalizedAttachments = normalizeAttachments(attachments);
+  if (!normalizedAttachments) throw new Error('Message attachments are invalid or exceed the supported limit.');
+  return {
+    id: makeId('message'),
+    role,
+    content,
+    createdAt,
+    ...(normalizedAttachments.length ? { attachments: normalizedAttachments } : {}),
+  };
 }
 
 export function createConversationRecord(options: {
@@ -123,10 +180,11 @@ export function normalizeConversation(value: unknown): Conversation | null {
     const role = message?.role;
     const content = message?.content;
     const messageCreatedAt = validTimestamp(message?.createdAt);
+    const attachments = normalizeAttachments(message?.attachments);
     if (
       !message || !messageId || !validRole(role) ||
       typeof content !== 'string' || content.trim().length === 0 ||
-      content.length > MAX_MESSAGE_CHARS || !messageCreatedAt
+      content.length > MAX_MESSAGE_CHARS || !messageCreatedAt || !attachments
     ) return null;
 
     if (messages.some((existing) => existing.id === messageId)) return null;
@@ -135,6 +193,7 @@ export function normalizeConversation(value: unknown): Conversation | null {
       role,
       content,
       createdAt: messageCreatedAt,
+      ...(attachments.length ? { attachments } : {}),
     });
   }
 
