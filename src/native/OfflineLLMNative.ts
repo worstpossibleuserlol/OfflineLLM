@@ -29,9 +29,22 @@ export type ImportedGgufFile = {
   sizeBytes: number;
 };
 
+export type ImportedAttachment = {
+  id: string;
+  kind: 'image' | 'video' | 'file';
+  name: string;
+  mimeType: string;
+  uri: string;
+  path: string;
+  sizeBytes: number;
+};
+
 type OfflineLLMNativeSpec = {
   getHardwareInfo(): Promise<AndroidHardwareInfo>;
   pickGgufModel(): Promise<ImportedGgufFile>;
+  pickImage(): Promise<ImportedAttachment>;
+  pickVideo(): Promise<ImportedAttachment>;
+  pickFile(): Promise<ImportedAttachment>;
   encryptLocalData(plaintext: string): Promise<string>;
   decryptLocalData(envelope: string): Promise<string>;
   encryptBackup(plaintext: string, passphrase: string): Promise<string>;
@@ -57,6 +70,15 @@ export const OfflineLLMNative = {
   },
   pickGgufModel(): Promise<ImportedGgufFile> {
     return requireNative().pickGgufModel();
+  },
+  pickImage(): Promise<ImportedAttachment> {
+    return requireNative().pickImage();
+  },
+  pickVideo(): Promise<ImportedAttachment> {
+    return requireNative().pickVideo();
+  },
+  pickFile(): Promise<ImportedAttachment> {
+    return requireNative().pickFile();
   },
   encryptLocalData(plaintext: string): Promise<string> {
     return requireNative().encryptLocalData(plaintext);
