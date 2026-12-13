@@ -6,5 +6,7 @@ export * from './retrieval/VectorSearch';
 export * from './retrieval/KnowledgeBase';
 export * from './device/DeviceOptimizer';
 export * from './models/GGUFCompatibility';
+export * from './models/ModelLibrary';
 export * from './benchmark/BenchmarkAnalytics';
 export * from './integrations/UpstreamCatalog';
+export * from './voice';
