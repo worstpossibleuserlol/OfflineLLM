@@ -27,7 +27,13 @@ export type ChatContextBudgetResult = {
  * model tokenizer, so pass a native tokenizer-backed estimator when available.
  */
 export function estimateChatMessageTokens(message: ChatMessage): number {
-  return Math.ceil(message.content.length / 3.5) + 4;
+  const textTokens = Math.ceil(message.content.length / 3.5) + 4;
+  const mediaTokens = (message.mediaParts ?? []).reduce((total, part) => {
+    if (part.type === 'image_url') return total + 768;
+    if (part.type === 'video_url') return total + 3072;
+    return total;
+  }, 0);
+  return textTokens + mediaTokens;
 }
 
 /**
