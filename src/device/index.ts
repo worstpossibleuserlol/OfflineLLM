@@ -1,8 +1,13 @@
-export { buildDeviceTuningPlan, DEFAULT_DEVICE_PERFORMANCE_SETTINGS } from './DeviceTuning';
+export {
+  buildDeviceTuningPlan,
+  detectGpuFamily,
+  DEFAULT_DEVICE_PERFORMANCE_SETTINGS,
+} from './DeviceTuning';
 export type {
   BackendKind,
   DeviceHardwareSnapshot,
   DevicePerformanceSettings,
+  DeviceProfileId,
   DeviceTuningPlan,
   GpuFamily,
   PerformanceMode,
