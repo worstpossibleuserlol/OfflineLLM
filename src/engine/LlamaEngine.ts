@@ -175,6 +175,7 @@ export class LlamaEngine {
         n_batch: config.batchSize,
         n_ubatch: config.microBatchSize,
         n_parallel: config.parallelSequences,
+        ctx_shift: false,
         n_gpu_layers: config.gpuLayers,
         use_mmap: config.useMmap,
         use_mlock: config.useMlock,
