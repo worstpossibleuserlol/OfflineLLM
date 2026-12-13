@@ -9,3 +9,7 @@ export * from './device';
 export * from './settings';
 
 export * from './chat';
+export * from './benchmark';
+export * from './native/OfflineLLMNative';
+export * from './security';
+export * from './web';
