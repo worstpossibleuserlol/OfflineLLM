@@ -30,6 +30,7 @@ function decodeHtml(value: string): string {
       const numeric = Number.parseInt(code, 16);
       return numeric > 0 && numeric <= 0x10ffff ? String.fromCodePoint(numeric) : '';
     })
+    .replace(/<[^>]*>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
