@@ -9,13 +9,13 @@ This branch now includes a React Native Android app shell with four screens:
 - Benchmark: on-device llama.cpp benchmark runner with saved result history.
 - Settings: performance profile, GPU offload opt-in, generation controls, and encrypted backup.
 
-The Kotlin bridge reads device identity, ABI, CPU count, RAM, power-saver state, battery level/charging, low-memory state, and Android thermal status where the OS exposes it. GPU backend enumeration and actual activation are still taken from llama.rn, not guessed from the Android hardware string.
+The Kotlin bridge reads device identity, ABI, CPU count, RAM, internal storage, power-saver state, battery level/charging, low-memory state, Android thermal status, and actual OpenGL GPU vendor/renderer/version where an EGL context can be created. GPU backend activation is still verified through llama.rn.
 
 ## Build prerequisites
 
 - Node.js 22.21 or newer.
 - JDK 17 or newer.
-- Android SDK platform 37 and Build Tools 37.0.0.
+- Android SDK platform 36 and Build Tools 36.0.0.
 - Android NDK 27.1.12297006.
 - Gradle 9.4.1.
 - An Android device or emulator using arm64-v8a or x86_64.
