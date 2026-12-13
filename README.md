@@ -25,6 +25,7 @@ OfflineLLM is an Android app for running GGUF language models locally with llama
 - Encrypt chat history at rest with an Android Keystore AES-256-GCM key; encrypt portable backups with PBKDF2-HMAC-SHA256 and AES-256-GCM.
 - Optionally search the web over HTTPS when internet is available, show source links, and fall back to local-only inference when search fails.
 - Use the Android app screens for Chat, Models, Benchmark, and Settings.
+- Attach images and short videos to vision-capable local models through llama.rn multimodal message parts; attach supported text/source files as local text context.
 - Build context-safe prompts that trim older whole messages while preserving system instructions and the newest request.
 - Read GGUF model metadata and model chat-template capabilities.
 - Show a loaded-model announcement (for example, “LLM model loaded: Qwen3 0.6B Instruct”) with a structured model-information summary and active runtime settings.
