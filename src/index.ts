@@ -7,3 +7,5 @@ export * from './memory';
 export * from './tools';
 export * from './device';
 export * from './settings';
+
+export * from './chat';
