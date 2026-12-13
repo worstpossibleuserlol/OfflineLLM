@@ -39,7 +39,7 @@ OfflineLLM includes separate safety profiles for **Mali, Adreno, Xclipse, and un
 - Keep one parallel sequence, and cap mobile GPU layers conservatively (16 Adreno / 8 Mali) until model-specific testing supports higher values.
 - Android power saver or low battery can automatically switch to Battery limits.
 - Thermal and low-memory signals reduce workload or block model loading / generation when pressure is severe.
-- Model-fit advice estimates model file, KV-cache, and compute memory against a configurable safety reserve.
+- Model-fit advice estimates model file, KV-cache, and compute memory against a configurable safety reserve; `createModelPreflight()` can block a clearly over-budget model before native allocation.
 
 See [device tuning](docs/DEVICE_TUNING.md), [device optimization](docs/DEVICE_OPTIMIZATION.md), [Android acceleration](docs/ANDROID_ACCELERATION.md), and [generation settings](docs/GENERATION_SETTINGS.md).
 
