@@ -107,6 +107,8 @@ export function buildChatContextBudget(
     blockingReason: reason,
   });
 
+  if (messages.length === 0) return blocked('At least one chat message is required before generation.');
+
   if (mandatoryCost > inputTokenBudget) {
     return blocked('System instructions exceed the available input-token budget. Shorten the system prompt or increase context size.');
   }
