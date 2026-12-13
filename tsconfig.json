@@ -3,8 +3,17 @@
   "compilerOptions": {
     "strict": true,
     "noEmit": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "jsx": "react-native"
   },
-  "include": ["src/**/*.ts"],
-  "exclude": ["node_modules", "vendor"]
+  "include": [
+    "App.tsx",
+    "src/**/*.ts",
+    "src/**/*.tsx"
+  ],
+  "exclude": [
+    "node_modules",
+    "vendor",
+    "android"
+  ]
 }
