@@ -745,6 +745,17 @@ export default function App() {
               <Text style={styles.detailLine}>
                 Context {loadedModel.engineConfig.contextSize.toLocaleString()} · batch {loadedModel.engineConfig.batchSize} · output cap {loadedModel.engineConfig.maxOutputTokens}
               </Text>
+              <ActionButton
+                title="Unload model · free RAM"
+                onPress={() => {
+                  void engine.unloadModel().then(() => {
+                    setLoadedModel(null);
+                    setStatus('Model unloaded · native context released');
+                  }).catch((error) => Alert.alert('Unload failed', errorText(error)));
+                }}
+                secondary
+                compact
+              />
             </View>
           ) : null}
           <SectionTitle title="Imported models" detail={models.length + ' local GGUF file(s)'} />
@@ -765,10 +776,22 @@ export default function App() {
                 <ActionButton
                   title="Remove"
                   onPress={() => {
-                    Alert.alert('Remove model entry?', 'This removes the library entry. The private model file is not deleted.', [
+                    Alert.alert('Delete imported model?', 'This removes the library entry and deletes the app-private GGUF copy to free storage.', [
                       { text: 'Cancel', style: 'cancel' },
-                      { text: 'Remove', style: 'destructive', onPress: () => {
-                        void modelRegistry.remove(model.id).then(refreshModels);
+                      { text: 'Delete', style: 'destructive', onPress: () => {
+                        void (async () => {
+                          if (loadedModel?.modelUri === model.uri) {
+                            await engine.unloadModel();
+                            setLoadedModel(null);
+                          }
+                          const path = model.uri.startsWith('file://')
+                            ? model.uri.slice('file://'.length)
+                            : model.uri;
+                          if (await RNFS.exists(path)) await RNFS.unlink(path);
+                          await modelRegistry.remove(model.id);
+                          await refreshModels();
+                          setStatus('Deleted ' + model.name + ' and freed its stored file.');
+                        })().catch((error) => Alert.alert('Delete failed', errorText(error)));
                       } },
                     ]);
                   }}
