@@ -396,7 +396,7 @@ export default function App() {
           throw new Error('Text and code files must be 512 KiB or smaller.');
         }
         textContent = await RNFS.readFile(picked.path, 'utf8');
-        if (!textContent.trim() || textContent.length > 65_536 || textContent.includes('\\u0000')) {
+        if (!textContent.trim() || textContent.length > 65_536 || textContent.includes('\\0')) {
           throw new Error('The selected file is empty, too large, or is not a readable text file.');
         }
       }
