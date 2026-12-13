@@ -1,0 +1,528 @@
+package com.offlinellm
+
+import android.app.Activity
+import android.app.ActivityManager
+import android.content.Intent
+import android.content.IntentFilter
+import android.database.Cursor
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.os.PowerManager
+import android.os.StatFs
+import android.provider.OpenableColumns
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import com.facebook.react.ReactActivity
+import com.facebook.react.bridge.ActivityEventListener
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactContextBaseJavaModule
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.WritableMap
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.security.KeyStore
+import java.security.SecureRandom
+import java.util.UUID
+import java.util.concurrent.Executors
+import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+import org.json.JSONObject
+
+class OfflineLLMNativeModule(
+  private val appContext: ReactApplicationContext,
+) : ReactContextBaseJavaModule(appContext), ActivityEventListener {
+
+  companion object {
+    private const val REQUEST_PICK_GGUF = 7811
+    private const val REQUEST_PICK_BACKUP = 7812
+    private const val REQUEST_SAVE_BACKUP = 7813
+
+    private const val LOCAL_KEY_ALIAS = "offline-llm-conversation-v1"
+    private const val PORTABLE_ITERATIONS = 210_000
+    private const val MAX_LOCAL_DATA_BYTES = 32 * 1024 * 1024
+    private const val MAX_BACKUP_BYTES = 16 * 1024 * 1024
+    private const val MAX_ENCRYPTED_BACKUP_BYTES = 24 * 1024 * 1024
+    private const val PORTABLE_AAD = "OfflineLLM portable backup v1"
+    private const val LOCAL_AAD = "OfflineLLM local conversation vault v1"
+  }
+
+  private data class PendingAction(
+    val requestCode: Int,
+    val promise: Promise,
+    val payload: String? = null,
+  )
+
+  private var pendingAction: PendingAction? = null
+  private val ioExecutor = Executors.newSingleThreadExecutor()
+  private val random = SecureRandom()
+
+  init {
+    appContext.addActivityEventListener(this)
+  }
+
+  override fun getName(): String = "OfflineLLMNative"
+
+  @ReactMethod
+  fun getHardwareInfo(promise: Promise) {
+    try {
+      val activityManager =
+        appContext.getSystemService(Activity.ACTIVITY_SERVICE) as ActivityManager
+      val memory = ActivityManager.MemoryInfo()
+      activityManager.getMemoryInfo(memory)
+
+      val powerManager =
+        appContext.getSystemService(Activity.POWER_SERVICE) as PowerManager
+      val batteryManager =
+        appContext.getSystemService(Activity.BATTERY_SERVICE) as BatteryManager
+      val capacity = batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+      val batteryIntent = appContext.registerReceiver(
+        null,
+        IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+      )
+      val batteryStatus = batteryIntent?.getIntExtra(
+        BatteryManager.EXTRA_STATUS,
+        BatteryManager.BATTERY_STATUS_UNKNOWN,
+      ) ?: BatteryManager.BATTERY_STATUS_UNKNOWN
+      val charging =
+        batteryStatus == BatteryManager.BATTERY_STATUS_CHARGING ||
+        batteryStatus == BatteryManager.BATTERY_STATUS_FULL
+
+      val result = Arguments.createMap()
+      result.putString("manufacturer", Build.MANUFACTURER ?: "unknown")
+      result.putString("model", Build.MODEL ?: "unknown")
+      result.putString("device", Build.DEVICE ?: "unknown")
+      result.putInt("androidApiLevel", Build.VERSION.SDK_INT)
+      result.putInt("cpuCores", Runtime.getRuntime().availableProcessors().coerceAtLeast(1))
+      result.putDouble("totalMemoryMB", memory.totalMem.toDouble() / (1024.0 * 1024.0))
+      result.putDouble("availableMemoryMB", memory.availMem.toDouble() / (1024.0 * 1024.0))
+      result.putBoolean("powerSaveMode", powerManager.isPowerSaveMode)
+      result.putBoolean("lowMemoryWarning", memory.lowMemory)
+      result.putBoolean("isCharging", charging)
+      result.putString("primaryAbi", Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown")
+      result.putString("hardwareChip", Build.HARDWARE ?: "unknown")
+
+      if (capacity in 0..100) result.putInt("batteryLevelPercent", capacity)
+      else result.putNull("batteryLevelPercent")
+
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        result.putInt("thermalStatus", powerManager.currentThermalStatus)
+      } else {
+        result.putNull("thermalStatus")
+      }
+
+      promise.resolve(result)
+    } catch (error: Exception) {
+      promise.reject("E_HARDWARE", "Could not read Android hardware state.", error)
+    }
+  }
+
+  @ReactMethod
+  fun pickGgufModel(promise: Promise) {
+    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+      addCategory(Intent.CATEGORY_OPENABLE)
+      type = "*/*"
+      putExtra(
+        Intent.EXTRA_MIME_TYPES,
+        arrayOf("application/octet-stream", "application/x-gguf"),
+      )
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    launchPicker(REQUEST_PICK_GGUF, promise, intent)
+  }
+
+  @ReactMethod
+  fun pickEncryptedBackup(promise: Promise) {
+    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+      addCategory(Intent.CATEGORY_OPENABLE)
+      type = "*/*"
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    launchPicker(REQUEST_PICK_BACKUP, promise, intent)
+  }
+
+  @ReactMethod
+  fun saveEncryptedBackup(envelope: String, promise: Promise) {
+    if (envelope.toByteArray(Charsets.UTF_8).size > MAX_ENCRYPTED_BACKUP_BYTES) {
+      promise.reject("E_BACKUP_SIZE", "Encrypted backup exceeds the supported file size.")
+      return
+    }
+    val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+      addCategory(Intent.CATEGORY_OPENABLE)
+      type = "application/octet-stream"
+      putExtra(Intent.EXTRA_TITLE, "offline-llm-backup.offlinellm.enc")
+      addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+    }
+    launchPicker(REQUEST_SAVE_BACKUP, promise, intent, envelope)
+  }
+
+  private fun launchPicker(
+    requestCode: Int,
+    promise: Promise,
+    intent: Intent,
+    payload: String? = null,
+  ) {
+    if (pendingAction != null) {
+      promise.reject("E_PICKER_BUSY", "Another Android document picker is already open.")
+      return
+    }
+    val activity = currentActivity
+    if (activity == null) {
+      promise.reject("E_NO_ACTIVITY", "The Android activity is not available.")
+      return
+    }
+    pendingAction = PendingAction(requestCode, promise, payload)
+    try {
+      activity.startActivityForResult(intent, requestCode)
+    } catch (error: Exception) {
+      pendingAction = null
+      promise.reject("E_PICKER", "Could not open the Android document picker.", error)
+    }
+  }
+
+  override fun onActivityResult(
+    activity: Activity?,
+    requestCode: Int,
+    resultCode: Int,
+    data: Intent?,
+  ) {
+    val pending = pendingAction
+    if (pending == null || pending.requestCode != requestCode) return
+    pendingAction = null
+
+    val uri = data?.data
+    if (resultCode != Activity.RESULT_OK || uri == null) {
+      pending.promise.reject("E_CANCELLED", "Document selection was cancelled.")
+      return
+    }
+
+    ioExecutor.execute {
+      try {
+        when (requestCode) {
+          REQUEST_PICK_GGUF -> {
+            val picked = copyGgufIntoPrivateStorage(uri)
+            val result = Arguments.createMap()
+            result.putString("name", picked.first)
+            result.putString("path", picked.second)
+            result.putString("uri", "file://" + picked.second)
+            result.putDouble("sizeBytes", File(picked.second).length().toDouble())
+            resolveOnUi(pending.promise, result)
+          }
+          REQUEST_PICK_BACKUP -> {
+            val encrypted = readEncryptedBackup(uri)
+            resolveOnUi(pending.promise, encrypted)
+          }
+          REQUEST_SAVE_BACKUP -> {
+            val payload = pending.payload
+              ?: throw IllegalStateException("Encrypted backup data is missing.")
+            writeEncryptedBackup(uri, payload)
+            resolveOnUi(pending.promise, true)
+          }
+        }
+      } catch (error: Exception) {
+        rejectOnUi(pending.promise, "E_DOCUMENT", error.message ?: "Document operation failed.", error)
+      }
+    }
+  }
+
+  override fun onNewIntent(intent: Intent?) = Unit
+
+  private fun resolveOnUi(promise: Promise, value: Any?) {
+    appContext.runOnUiQueueThread { promise.resolve(value) }
+  }
+
+  private fun rejectOnUi(promise: Promise, code: String, message: String, error: Throwable) {
+    appContext.runOnUiQueueThread { promise.reject(code, message, error) }
+  }
+
+  private fun queryDisplayName(uri: Uri): String? {
+    var cursor: Cursor? = null
+    return try {
+      cursor = appContext.contentResolver.query(
+        uri,
+        arrayOf(OpenableColumns.DISPLAY_NAME),
+        null,
+        null,
+        null,
+      )
+      if (cursor != null && cursor.moveToFirst()) {
+        val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+        if (index >= 0) cursor.getString(index) else null
+      } else null
+    } finally {
+      cursor?.close()
+    }
+  }
+
+  private fun copyGgufIntoPrivateStorage(uri: Uri): Pair<String, String> {
+    val originalName = queryDisplayName(uri)
+      ?: throw IllegalArgumentException("The selected file has no readable name.")
+    if (!originalName.lowercase().endsWith(".gguf")) {
+      throw IllegalArgumentException("Choose a .gguf model file.")
+    }
+    val safeName = originalName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+      .takeLast(180)
+      .takeIf { it.isNotBlank() && it.lowercase().endsWith(".gguf") }
+      ?: throw IllegalArgumentException("The selected GGUF filename is invalid.")
+
+    val directory = File(appContext.filesDir, "models")
+    if (!directory.exists() && !directory.mkdirs()) {
+      throw IllegalStateException("Could not create app-private model storage.")
+    }
+
+    val stat = StatFs(directory.absolutePath)
+    val destinationName = if (File(directory, safeName).exists()) {
+      safeName.removeSuffix(".gguf") + "_" + UUID.randomUUID().toString().take(8) + ".gguf"
+    } else safeName
+    val destination = File(directory, destinationName)
+
+    val input = appContext.contentResolver.openInputStream(uri)
+      ?: throw IllegalStateException("Android could not open the selected model.")
+    try {
+      input.use { source ->
+        FileOutputStream(destination).use { output ->
+          val buffer = ByteArray(1024 * 1024)
+          var total = 0L
+          while (true) {
+            val count = source.read(buffer)
+            if (count < 0) break
+            if (count == 0) continue
+            total += count
+            if (stat.availableBytes < total + (128L * 1024L * 1024L)) {
+              throw IllegalStateException("Not enough free app storage to safely copy this GGUF model.")
+            }
+            output.write(buffer, 0, count)
+          }
+          output.fd.sync()
+        }
+      }
+      val finalSize = destination.length()
+      if (finalSize <= 0L) throw IllegalStateException("The selected model file is empty.")
+      return Pair(destinationName, destination.absolutePath)
+    } catch (error: Exception) {
+      if (destination.exists()) destination.delete()
+      throw error
+    }
+  }
+
+  private fun readEncryptedBackup(uri: Uri): String {
+    val name = queryDisplayName(uri)
+    if (name == null || !name.lowercase().endsWith(".offlinellm.enc")) {
+      throw IllegalArgumentException("Choose an .offlinellm.enc encrypted backup.")
+    }
+
+    val input = appContext.contentResolver.openInputStream(uri)
+      ?: throw IllegalStateException("Android could not open the encrypted backup.")
+    val output = ByteArrayOutputStream()
+    input.use { source ->
+      val buffer = ByteArray(64 * 1024)
+      var total = 0
+      while (true) {
+        val count = source.read(buffer)
+        if (count < 0) break
+        total += count
+        if (total > MAX_ENCRYPTED_BACKUP_BYTES) {
+          throw IllegalArgumentException("Encrypted backup exceeds the supported file size.")
+        }
+        output.write(buffer, 0, count)
+      }
+    }
+    return output.toString(Charsets.UTF_8.name())
+  }
+
+  private fun writeEncryptedBackup(uri: Uri, envelope: String) {
+    val bytes = envelope.toByteArray(Charsets.UTF_8)
+    if (bytes.size > MAX_ENCRYPTED_BACKUP_BYTES) {
+      throw IllegalArgumentException("Encrypted backup exceeds the supported file size.")
+    }
+    val output = appContext.contentResolver.openOutputStream(uri, "wt")
+      ?: throw IllegalStateException("Android could not create the encrypted backup file.")
+    output.use { stream ->
+      stream.write(bytes)
+      stream.flush()
+    }
+  }
+
+  @ReactMethod
+  fun encryptLocalData(plaintext: String, promise: Promise) {
+    try {
+      val bytes = plaintext.toByteArray(Charsets.UTF_8)
+      if (bytes.size > MAX_LOCAL_DATA_BYTES) {
+        throw IllegalArgumentException("Local conversation data exceeds the encrypted storage limit.")
+      }
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.ENCRYPT_MODE, getOrCreateLocalKey())
+      cipher.updateAAD(LOCAL_AAD.toByteArray(Charsets.UTF_8))
+      val encrypted = cipher.doFinal(bytes)
+
+      val envelope = JSONObject()
+        .put("format", "offlinellm-local-vault")
+        .put("version", 1)
+        .put("algorithm", "AES-256-GCM-AndroidKeyStore")
+        .put("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+        .put("ciphertext", Base64.encodeToString(encrypted, Base64.NO_WRAP))
+      promise.resolve(envelope.toString())
+    } catch (error: Exception) {
+      promise.reject("E_LOCAL_ENCRYPT", "Could not encrypt local conversation history.", error)
+    }
+  }
+
+  @ReactMethod
+  fun decryptLocalData(envelopeText: String, promise: Promise) {
+    try {
+      val envelope = JSONObject(envelopeText)
+      if (
+        envelope.optString("format") != "offlinellm-local-vault" ||
+        envelope.optInt("version") != 1 ||
+        envelope.optString("algorithm") != "AES-256-GCM-AndroidKeyStore"
+      ) {
+        throw IllegalArgumentException("Unsupported local conversation vault format.")
+      }
+      val iv = Base64.decode(envelope.getString("iv"), Base64.DEFAULT)
+      val ciphertext = Base64.decode(envelope.getString("ciphertext"), Base64.DEFAULT)
+      if (iv.size != 12 || ciphertext.size > MAX_LOCAL_DATA_BYTES + 16) {
+        throw IllegalArgumentException("Encrypted local conversation data is invalid.")
+      }
+
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.DECRYPT_MODE, getOrCreateLocalKey(), GCMParameterSpec(128, iv))
+      cipher.updateAAD(LOCAL_AAD.toByteArray(Charsets.UTF_8))
+      val plaintext = cipher.doFinal(ciphertext)
+      if (plaintext.size > MAX_LOCAL_DATA_BYTES) {
+        throw IllegalArgumentException("Decrypted local conversation data exceeds the storage limit.")
+      }
+      promise.resolve(String(plaintext, Charsets.UTF_8))
+    } catch (error: Exception) {
+      promise.reject("E_LOCAL_DECRYPT", "Could not unlock local conversation history. Encrypted data was left untouched.", error)
+    }
+  }
+
+  private fun getOrCreateLocalKey(): SecretKey {
+    val keyStore = KeyStore.getInstance("AndroidKeyStore")
+    keyStore.load(null)
+    val existing = keyStore.getKey(LOCAL_KEY_ALIAS, null) as? SecretKey
+    if (existing != null) return existing
+
+    val generator = javax.crypto.KeyGenerator.getInstance(
+      KeyProperties.KEY_ALGORITHM_AES,
+      "AndroidKeyStore",
+    )
+    generator.init(
+      KeyGenParameterSpec.Builder(
+        LOCAL_KEY_ALIAS,
+        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+      )
+        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+        .setKeySize(256)
+        .setRandomizedEncryptionRequired(true)
+        .build(),
+    )
+    return generator.generateKey()
+  }
+
+  @ReactMethod
+  fun encryptBackup(plaintext: String, passphrase: String, promise: Promise) {
+    try {
+      if (passphrase.length < 12 || passphrase.length > 256) {
+        throw IllegalArgumentException("Backup passphrase must be between 12 and 256 characters.")
+      }
+      val plaintextBytes = plaintext.toByteArray(Charsets.UTF_8)
+      if (plaintextBytes.size > MAX_BACKUP_BYTES) {
+        throw IllegalArgumentException("Backup data exceeds the supported encrypted backup size.")
+      }
+
+      val salt = ByteArray(16).also { random.nextBytes(it) }
+      val iv = ByteArray(12).also { random.nextBytes(it) }
+      val key = derivePortableKey(passphrase, salt)
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+      cipher.updateAAD(PORTABLE_AAD.toByteArray(Charsets.UTF_8))
+      val ciphertext = cipher.doFinal(plaintextBytes)
+
+      val envelope = JSONObject()
+        .put("format", "offlinellm-encrypted-backup")
+        .put("version", 1)
+        .put("algorithm", "AES-256-GCM")
+        .put("kdf", "PBKDF2-HMAC-SHA256")
+        .put("iterations", PORTABLE_ITERATIONS)
+        .put("salt", Base64.encodeToString(salt, Base64.NO_WRAP))
+        .put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
+        .put("ciphertext", Base64.encodeToString(ciphertext, Base64.NO_WRAP))
+      promise.resolve(envelope.toString())
+    } catch (error: Exception) {
+      promise.reject("E_BACKUP_ENCRYPT", "Could not encrypt the portable backup.", error)
+    }
+  }
+
+  @ReactMethod
+  fun decryptBackup(envelopeText: String, passphrase: String, promise: Promise) {
+    try {
+      if (passphrase.length < 12 || passphrase.length > 256) {
+        throw IllegalArgumentException("Backup passphrase must be between 12 and 256 characters.")
+      }
+      if (envelopeText.toByteArray(Charsets.UTF_8).size > MAX_ENCRYPTED_BACKUP_BYTES) {
+        throw IllegalArgumentException("Encrypted backup exceeds the supported file size.")
+      }
+
+      val envelope = JSONObject(envelopeText)
+      if (
+        envelope.optString("format") != "offlinellm-encrypted-backup" ||
+        envelope.optInt("version") != 1 ||
+        envelope.optString("algorithm") != "AES-256-GCM" ||
+        envelope.optString("kdf") != "PBKDF2-HMAC-SHA256" ||
+        envelope.optInt("iterations") != PORTABLE_ITERATIONS
+      ) {
+        throw IllegalArgumentException("Unsupported encrypted backup format.")
+      }
+
+      val salt = Base64.decode(envelope.getString("salt"), Base64.DEFAULT)
+      val iv = Base64.decode(envelope.getString("iv"), Base64.DEFAULT)
+      val ciphertext = Base64.decode(envelope.getString("ciphertext"), Base64.DEFAULT)
+      if (salt.size != 16 || iv.size != 12 ||
+          ciphertext.size < 16 || ciphertext.size > MAX_BACKUP_BYTES + 16) {
+        throw IllegalArgumentException("Encrypted backup data is invalid.")
+      }
+
+      val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+      cipher.init(Cipher.DECRYPT_MODE, derivePortableKey(passphrase, salt), GCMParameterSpec(128, iv))
+      cipher.updateAAD(PORTABLE_AAD.toByteArray(Charsets.UTF_8))
+      val plaintext = try {
+        cipher.doFinal(ciphertext)
+      } catch (badTag: AEADBadTagException) {
+        throw IllegalArgumentException("Wrong passphrase or damaged encrypted backup.", badTag)
+      }
+      if (plaintext.size > MAX_BACKUP_BYTES) {
+        throw IllegalArgumentException("Decrypted backup exceeds the supported size.")
+      }
+      promise.resolve(String(plaintext, Charsets.UTF_8))
+    } catch (error: Exception) {
+      promise.reject("E_BACKUP_DECRYPT", error.message ?: "Could not decrypt the backup.", error)
+    }
+  }
+
+  private fun derivePortableKey(passphrase: String, salt: ByteArray): SecretKeySpec {
+    val spec = PBEKeySpec(passphrase.toCharArray(), salt, PORTABLE_ITERATIONS, 256)
+    return try {
+      val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+      SecretKeySpec(factory.generateSecret(spec).encoded, "AES")
+    } finally {
+      spec.clearPassword()
+    }
+  }
+
+  override fun invalidate() {
+    appContext.removeActivityEventListener(this)
+    ioExecutor.shutdown()
+    super.invalidate()
+  }
+}
