@@ -15,6 +15,7 @@ import {
 } from './ConversationData';
 import type {
   Conversation,
+  ConversationAttachment,
   ConversationSummary,
 } from './ConversationData';
 
@@ -26,7 +27,10 @@ export type ConversationImportStrategy = 'merge' | 'replace';
 function cloneConversation(conversation: Conversation): Conversation {
   return {
     ...conversation,
-    messages: conversation.messages.map((message) => ({ ...message })),
+    messages: conversation.messages.map((message) => ({
+      ...message,
+      ...(message.attachments ? { attachments: message.attachments.map((attachment) => ({ ...attachment })) } : {}),
+    })),
   };
 }
 
@@ -98,6 +102,7 @@ export class ConversationStore {
     conversationId: string,
     role: ChatRole,
     content: string,
+    attachments: ConversationAttachment[] = [],
   ): Promise<ConversationMessageResult> {
     return this.enqueue(async () => {
       const conversations = await this.readAll();
@@ -108,7 +113,7 @@ export class ConversationStore {
         throw new Error('This conversation reached 500 messages. Start a new chat to continue.');
       }
 
-      const message = createConversationMessage(role, content);
+      const message = createConversationMessage(role, content, undefined, attachments);
       const messages = [...current.messages, message];
       const firstUserMessage = messages.find((item) => item.role === 'user');
       const title = current.title === 'New chat' && firstUserMessage
