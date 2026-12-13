@@ -1,13 +1,17 @@
 {
   "name": "offline-llm",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "OfflineLLM on-device GGUF inference core for React Native and Android",
+  "description": "OfflineLLM Android app and on-device GGUF inference runtime",
   "main": "src/index.ts",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test:device": "tsc --module commonjs --moduleResolution node --target ES2022 --strict --skipLibCheck --outDir node_modules/.cache/offlinellm-test --rootDir src src/device/DeviceTuning.ts src/device/RuntimeSafety.ts src/settings/GenerationSettings.ts src/memory/KVCacheEstimate.ts src/memory/ModelFitAdvisor.ts src/engine/ModelIdentity.ts src/chat/ConversationContext.ts src/chat/ConversationData.ts && node --test tests/device-tuning.test.cjs tests/model-identity.test.cjs tests/chat-context.test.cjs tests/conversation-data.test.cjs",
-    "validate": "npm run typecheck && npm run test:device"
+    "validate": "npm run typecheck && npm run test:device && npm run test:web",
+    "start": "react-native start",
+    "android": "react-native run-android",
+    "android:release": "gradle -p android :app:assembleRelease",
+    "test:web": "tsc --module commonjs --moduleResolution node --target ES2022 --strict --skipLibCheck --outDir node_modules/.cache/offlinellm-test --rootDir src src/web/WebSearch.ts && node --test tests/web-search.test.cjs"
   },
   "dependencies": {
     "@dr.pogodin/react-native-fs": "2.36.0",
@@ -22,8 +26,16 @@
     "@types/jest": "29.5.13",
     "@types/mustache": "4.2.6",
     "@types/react": "19.2.0",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "@babel/core": "^7.25.2",
+    "@babel/runtime": "^7.25.0",
+    "@react-native-community/cli": "20.2.0",
+    "@react-native-community/cli-platform-android": "20.2.0",
+    "@react-native/babel-preset": "0.87.1",
+    "@react-native/metro-config": "0.87.1"
   },
-  "engines": { "node": ">=22.21.0" },
+  "engines": {
+    "node": ">=22.21.0"
+  },
   "packageManager": "yarn@1.22.22"
 }
