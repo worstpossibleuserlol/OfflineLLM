@@ -810,6 +810,13 @@ export default function App() {
                 ]}>
                 <Text style={styles.messageRole}>{message.role === 'user' ? 'YOU' : 'MODEL'}</Text>
                 <Text selectable style={styles.messageText}>{message.content}</Text>
+                {message.attachments?.map((attachment) => (
+                  <View key={attachment.id} style={styles.savedAttachment}>
+                    <Text style={styles.savedAttachmentText} numberOfLines={1}>
+                      {attachment.kind.toUpperCase()} · {attachment.name}
+                    </Text>
+                  </View>
+                ))}
               </View>
             ))}
             {streamingText ? (
@@ -835,36 +842,68 @@ export default function App() {
             ) : null}
           </ScrollView>
 
-          <View style={styles.composer}>
-            <TextInput
-              value={prompt}
-              onChangeText={setPrompt}
-              placeholder="Message your local model…"
-              placeholderTextColor="#727b8a"
-              multiline
-              editable={!busy}
-              style={styles.composerInput}
-              maxLength={65_536}
-            />
-            {generating ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  stopRequested.current = true;
-                  void engine.stopGeneration().then(() => setStatus('Generation stop requested.'));
-                }}
-                style={[styles.sendButton, styles.stopButton]}>
-                <Text style={styles.sendText}>Stop</Text>
+          <View style={styles.composerContainer}>
+            <View style={styles.attachmentToolbar}>
+              <Pressable onPress={() => void addAttachment('image')} disabled={busy} style={styles.toolbarButton}>
+                <Text style={styles.toolbarText}>＋ Image</Text>
               </Pressable>
-            ) : (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => void sendMessage()}
-                disabled={busy || !prompt.trim()}
-                style={[styles.sendButton, (busy || !prompt.trim()) && styles.buttonDisabled]}>
-                {busy ? <ActivityIndicator color="#101216" /> : <Text style={styles.sendText}>Send</Text>}
+              <Pressable onPress={() => void addAttachment('video')} disabled={busy} style={styles.toolbarButton}>
+                <Text style={styles.toolbarText}>＋ Video</Text>
               </Pressable>
-            )}
+              <Pressable onPress={() => void addAttachment('file')} disabled={busy} style={styles.toolbarButton}>
+                <Text style={styles.toolbarText}>＋ File</Text>
+              </Pressable>
+            </View>
+            {attachments.length > 0 ? (
+              <ScrollView horizontal keyboardShouldPersistTaps="handled" style={styles.attachmentList}>
+                {attachments.map((attachment) => (
+                  <Pressable
+                    key={attachment.id}
+                    onPress={() => removeAttachment(attachment.id)}
+                    accessibilityRole="button"
+                    accessibilityLabel={'Remove ' + attachment.name}
+                    style={styles.attachmentChip}>
+                    <Text style={styles.attachmentChipText} numberOfLines={1}>
+                      {attachment.kind.toUpperCase()} · {attachment.name} ×
+                    </Text>
+                  </Pressable>
+                ))}
+              </ScrollView>
+            ) : null}
+            <View style={styles.composer}>
+              <TextInput
+                value={prompt}
+                onChangeText={setPrompt}
+                placeholder="Message your local model…"
+                placeholderTextColor="#727b8a"
+                multiline
+                editable={!busy}
+                style={styles.composerInput}
+                maxLength={65_536}
+              />
+              {generating ? (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    stopRequested.current = true;
+                    void engine.stopGeneration().then(() => setStatus('Generation stop requested.'));
+                  }}
+                  style={[styles.sendButton, styles.stopButton]}>
+                  <Text style={styles.sendText}>Stop</Text>
+                </Pressable>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void sendMessage()}
+                  disabled={busy || (!prompt.trim() && attachments.length === 0)}
+                  style={[styles.sendButton, (busy || (!prompt.trim() && attachments.length === 0)) && styles.buttonDisabled]}>
+                  {busy ? <ActivityIndicator color="#101216" /> : <Text style={styles.sendText}>Send</Text>}
+                </Pressable>
+              )}
+            </View>
+            <Text style={styles.attachmentPermissionHint}>
+              Android grants access only to items you select. OfflineLLM does not request all-files or media-library permission.
+            </Text>
           </View>
           <Text style={styles.privacyHint}>
             {webEnabled
@@ -880,6 +919,23 @@ export default function App() {
             title="Model library"
             detail="Imported files are copied into app-private Android storage." />
           <ActionButton title="＋ Import GGUF model" onPress={() => void importModel()} disabled={busy} />
+          {loadedModel ? (
+            <View style={styles.card}>
+              <Text style={styles.cardEyebrow}>IMAGE & VIDEO INPUT</Text>
+              <Text style={styles.cardTitle}>{multimodalEnabled ? 'Multimodal projector enabled' : 'Vision projector required'}</Text>
+              <Text style={styles.muted}>
+                {multimodalEnabled
+                  ? (multimodalSupport?.vision ? 'Vision ready · ' : 'No vision capability · ') + (projectorName ?? 'projector loaded')
+                  : 'Import the matching mmproj GGUF file for the currently loaded vision model.'}
+              </Text>
+              <ActionButton
+                title={multimodalEnabled ? 'Replace mmproj projector' : 'Import mmproj projector'}
+                onPress={() => void importMultimodalProjector()}
+                disabled={busy || !loadedModel}
+                secondary
+              />
+            </View>
+          ) : null}
           {loadedModel ? (
             <View style={styles.card}>
               <Text style={styles.cardEyebrow}>CURRENTLY LOADED</Text>
@@ -1181,7 +1237,15 @@ const styles = StyleSheet.create({
   sourceNumber: { color: '#91aaff', fontSize: 11, fontWeight: '800' },
   sourceTitle: { color: '#dce5ff', fontSize: 12, fontWeight: '700' },
   sourceHost: { color: '#8692a5', fontSize: 10, marginTop: 3 },
-  composer: { flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: 12, paddingTop: 8, gap: 8, borderTopWidth: 1, borderTopColor: '#252b35' },
+  composerContainer: { borderTopWidth: 1, borderTopColor: '#252b35', paddingTop: 8, paddingBottom: 2 },
+  attachmentToolbar: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, gap: 7, marginBottom: 7 },
+  attachmentList: { maxHeight: 38, paddingHorizontal: 10, marginBottom: 5 },
+  attachmentChip: { maxWidth: 220, backgroundColor: '#252e42', borderWidth: 1, borderColor: '#3c4963', borderRadius: 16, paddingHorizontal: 10, paddingVertical: 7, marginHorizontal: 3 },
+  attachmentChipText: { color: '#d2dcff', fontSize: 10, fontWeight: '700' },
+  savedAttachment: { alignSelf: 'flex-start', marginTop: 7, backgroundColor: '#252e42', borderRadius: 7, paddingHorizontal: 8, paddingVertical: 5 },
+  savedAttachmentText: { color: '#b8caff', fontSize: 10, fontWeight: '700' },
+  attachmentPermissionHint: { color: '#707b8b', fontSize: 9, textAlign: 'center', paddingVertical: 5, paddingHorizontal: 12 },
+  composer: { flexDirection: 'row', alignItems: 'flex-end', paddingHorizontal: 12, paddingTop: 0, gap: 8 },
   composerInput: { flex: 1, minHeight: 46, maxHeight: 130, color: '#f1f4f9', backgroundColor: '#1b2029', borderRadius: 12, paddingHorizontal: 13, paddingVertical: 11, fontSize: 14 },
   sendButton: { height: 46, minWidth: 64, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: '#adc0ff', paddingHorizontal: 12 },
   stopButton: { backgroundColor: '#b84958' },
