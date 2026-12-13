@@ -4,10 +4,11 @@ import type {
   NativeCompletionResultTimings,
   NativeSessionLoadResult,
   RNLlamaOAICompatibleMessage,
+  RNLlamaMessagePart,
 } from 'llama.rn';
 
 export type ChatRole = 'system' | 'user' | 'assistant';
-export type ChatMessage = { role: ChatRole; content: string };
+export type ChatMessage = { role: ChatRole; content: string; mediaParts?: RNLlamaMessagePart[] };
 export type EngineState = 'idle' | 'loading' | 'ready' | 'generating' | 'error';
 export type KVCacheDataType = 'f16' | 'q8_0';
 
@@ -191,5 +192,13 @@ export function assertGgufPath(modelUri: string): void {
 
 export function toLlamaMessages(messages: ChatMessage[]): RNLlamaOAICompatibleMessage[] {
   if (messages.length === 0) throw new Error('At least one chat message is required.');
-  return messages.map((message) => ({ role: message.role, content: message.content }));
+  return messages.map((message) => ({
+    role: message.role,
+    content: message.mediaParts?.length
+      ? [
+          { type: 'text', text: message.content },
+          ...message.mediaParts,
+        ]
+      : message.content,
+  }));
 }
