@@ -17,6 +17,8 @@ import type {
 
 import type { DeviceTuningPlan } from '../device/DeviceTuning';
 import type { RuntimeSafetyAssessment } from '../device/RuntimeSafety';
+import { buildChatContextBudget } from '../chat/ConversationContext';
+import type { ChatContextBudgetResult } from '../chat/ConversationContext';
 import {
   assertGgufPath,
   DEFAULT_ENGINE_CONFIG,
@@ -333,6 +335,35 @@ export class LlamaEngine {
       this.generationInProgress = false;
       this.state = this.context ? 'ready' : 'idle';
     }
+  }
+
+  /**
+   * Explicit context-safe generation path. Older history is trimmed only at
+   * message boundaries; system messages and the newest request are preserved.
+   */
+  async generateWithContextBudget(
+    messages: ChatMessage[],
+    options: GenerateOptions = {},
+    onToken?: TokenCallback,
+  ): Promise<{ generation: GenerationResult; context: ChatContextBudgetResult }> {
+    if (!this.context || !this.activeConfig) {
+      throw new Error('Load a GGUF model before building a context window.');
+    }
+    const requestedOutputTokens = options.maxTokens ?? this.activeMaxOutputTokens;
+    if (!Number.isInteger(requestedOutputTokens) || requestedOutputTokens < 1) {
+      throw new Error('Maximum output tokens must be a positive integer.');
+    }
+
+    const context = buildChatContextBudget(messages, {
+      contextTokens: this.activeConfig.contextSize,
+      reservedOutputTokens: Math.min(requestedOutputTokens, this.activeMaxOutputTokens),
+    });
+    if (!context.canGenerate) {
+      throw new Error(context.blockingReason ?? 'The conversation does not fit the active context window.');
+    }
+
+    const generation = await this.generate(context.messages, options, onToken);
+    return { generation, context };
   }
 
   async stopGeneration(): Promise<void> {
