@@ -354,15 +354,28 @@ export class LlamaEngine {
       throw new Error('Maximum output tokens must be a positive integer.');
     }
 
+    const contextTokens = this.activeConfig.contextSize;
+    const safetyMarginTokens = Math.min(128, Math.max(16, Math.ceil(contextTokens * 0.05)));
+    const maximumOutputForContext = Math.max(1, contextTokens - safetyMarginTokens - 1);
+    const reservedOutputTokens = Math.min(
+      requestedOutputTokens,
+      this.activeMaxOutputTokens,
+      maximumOutputForContext,
+    );
     const context = buildChatContextBudget(messages, {
-      contextTokens: this.activeConfig.contextSize,
-      reservedOutputTokens: Math.min(requestedOutputTokens, this.activeMaxOutputTokens),
+      contextTokens,
+      reservedOutputTokens,
+      safetyMarginTokens,
     });
     if (!context.canGenerate) {
       throw new Error(context.blockingReason ?? 'The conversation does not fit the active context window.');
     }
 
-    const generation = await this.generate(context.messages, options, onToken);
+    const generation = await this.generate(
+      context.messages,
+      { ...options, maxTokens: reservedOutputTokens },
+      onToken,
+    );
     return { generation, context };
   }
 
