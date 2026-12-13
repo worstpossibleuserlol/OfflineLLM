@@ -14,43 +14,34 @@ OfflineLLM is an Android-focused, on-device LLM runtime project. It uses PocketP
 | Model format | GGUF |
 | Native bridge | TurboModule + JSI |
 | Model storage | App-private Android storage |
-| Local metadata | AsyncStorage |
-| Optional prompt variables | Mustache |
+| Local preferences | AsyncStorage |
 
-## Engine and LLM features
+## Core LLM capabilities
 
 - Load and unload local GGUF models.
-- Stream tokens and stop generation.
-- Read model metadata through llama.cpp.
-- Detect chat-template capabilities and Jinja tool support.
-- Expose generation timings, token counts, stop state, and truncation.
-- Tool-call and JSON-schema generation options; tool calls are returned for host-side approval and execution.
-- llama.cpp benchmarking via `LlamaContext.bench`.
-- Embeddings and reranking for models that implement those tasks.
-- Native backend device discovery and native log subscriptions.
-- Save and restore llama.cpp inference session snapshots.
-- Persistent model registry with scalar GGUF metadata.
-- Optional Hugging Face GGUF model discovery and file listing.
-- HTTPS GGUF downloads to app-private storage with progress and native model validation.
-- Mustache system-prompt templates with optional parameter schemas.
-- Vector similarity ranking utilities for lightweight RAG.
-- KV-cache memory estimation helpers.
+- Stream tokens, stop generation, and inspect completion status.
+- Read GGUF model metadata and model chat-template capabilities.
+- Tool-call proposals and JSON response formats, subject to model support.
+- llama.cpp benchmarks, embeddings, reranking, and session snapshots.
+- Local model registry, optional Hugging Face catalog lookup, and HTTPS downloads.
+- Prompt templates, stop sequences, thinking-mode requests, and validated generation settings.
+- Vector similarity utilities and approximate KV-cache/model-fit estimates.
 
-## Android device-aware optimization
+## Device-aware optimization
 
-OfflineLLM now includes a device-tuning service for **Mali, Adreno, and other Android GPU families**:
+OfflineLLM includes separate safety profiles for **Mali, Adreno, Xclipse, and unknown GPUs**:
 
-- Detect GPU family from host hardware facts and cross-check the native backend list returned by llama.rn.
-- Adreno acceleration is considered only when a compatible OpenCL backend is actually reported; the upstream Android documentation currently tests Adreno 700+.
-- Mali acceleration is considered only when a Vulkan backend is actually reported by the native runtime. The pinned llama.rn Android package does not provide a ready-made Mali Vulkan path, so current Mali devices fall back to tuned CPU settings unless a custom native build adds Vulkan.
-- Limit context, batch, micro-batch, CPU threads, output length, and parallel sequences according to available memory and the selected Battery/Balanced/Performance mode.
-- Keep GPU offload disabled by default; unknown memory headroom or elevated thermal status blocks GPU opt-in.
-- Use Android thermal and memory signals to reduce output limits or pause generation under severe pressure.
-- Persist device and inference preferences in AsyncStorage.
+- Adreno 700+ OpenCL is eligible only when the installed native runtime reports a matching Adreno OpenCL device.
+- Mali Vulkan is eligible only when a custom native build reports a matching Mali Vulkan device.
+- Mali devices without that custom package use a tuned CPU profile; they are never routed to Adreno OpenCL or Qualcomm Hexagon.
+- GPU offload is disabled by default and requires explicit opt-in, matching backend inventory, known free RAM, and safe thermal status.
+- Reserve 768 MB for Android and other applications by default; tune context/batch/micro-batch using remaining RAM.
+- Keep one parallel sequence, and cap mobile GPU layers conservatively (16 Adreno / 8 Mali) until model-specific testing supports higher values.
+- Android power saver or low battery can automatically switch to Battery limits.
+- Thermal and low-memory signals reduce workload or block model loading / generation when pressure is severe.
+- Model-fit advice estimates model file, KV-cache, and compute memory against a configurable safety reserve.
 
-The device-tuning code does not claim to read Android sensors by itself. The eventual Android host must provide RAM, CPU/GPU identifiers, thermal status, and low-memory callbacks.
-
-See [device tuning and settings](docs/DEVICE_TUNING.md) and [Android acceleration support](docs/ANDROID_ACCELERATION.md).
+See [device tuning](docs/DEVICE_TUNING.md), [device optimization](docs/DEVICE_OPTIMIZATION.md), [Android acceleration](docs/ANDROID_ACCELERATION.md), and [generation settings](docs/GENERATION_SETTINGS.md).
 
 ## Install and validate the core
 
@@ -58,66 +49,27 @@ Requirements: Node.js 22.21+ and npm or Yarn.
 
 ```sh
 npm install --legacy-peer-deps
-npm run typecheck
+npm run validate
 ```
 
-The legacy peer flag is used because the Android-only app does not install the optional React Native Windows peer declared by the file-system package.
-
-Keep install lifecycle scripts enabled: llama.rn downloads its matching native artifacts during installation and verifies their SHA-256 hashes. Disabling dependency scripts can leave the native library unavailable.
+Keep dependency lifecycle scripts enabled: llama.rn downloads its matching native artifacts during installation and verifies their SHA-256 hashes. Disabling dependency scripts can leave the native library unavailable.
 
 The llama.rn Android package requires React Native's New Architecture. A future Android host project must enable it and configure the native module according to upstream Android build instructions.
 
-## Load a model with device-aware settings
+## Android host contract
 
-The document-picker or download layer must copy a GGUF into app-private storage first. Do not persist a temporary Android `content://` URI.
+The eventual Android host must provide GPU/CPU identifiers, CPU cores, total and available RAM, Android API level, battery saver state, battery percentage, charging state, thermal status, and low-memory callbacks.
 
-```ts
-import {
-  DeviceTuningService,
-  LlamaEngine,
-  LocalModelRegistry,
-} from './src';
+The host must call `DeviceTuningService.createPlan()`, display the resulting device profile and warnings, respect `canLoadModel`, and load through `LlamaEngine.loadModelForDevice()`. After loading, display actual `getRuntimeDetails().gpuActive` and `gpuDevices`; never present a requested backend as proof of active acceleration.
 
-const registry = new LocalModelRegistry();
-const model = await registry.inspectAndRegister(localModelUri, 'Local model');
-
-const tuning = new DeviceTuningService();
-const plan = await tuning.createPlan({
-  manufacturer: deviceManufacturer,
-  model: deviceModel,
-  gpuName: gpuName,
-  cpuCores,
-  totalMemoryMB,
-  availableMemoryMB,
-  androidApiLevel,
-  thermalStatus,
-});
-
-console.log(plan.gpuFamily, plan.selectedBackend, plan.warnings);
-
-const engine = new LlamaEngine();
-await engine.loadModelForDevice(model.uri, plan);
-
-const result = await engine.generate(
-  [{ role: 'user', content: 'Explain GGUF quantization.' }],
-  { maxTokens: 256 },
-  (token) => appendToken(token),
-);
-
-console.log(result.text, result.timings);
-await engine.unloadModel();
-```
-
-To change saved settings, use `DeviceTuningService.updateSettings()` or `setPerformanceMode('battery' | 'balanced' | 'performance')`. Defaults keep GPU offload disabled, context at 2K, batch at 128, one parallel sequence, memory mapping enabled, and memory locking disabled.
-
-When Android reports a thermal or memory change, pass a fresh assessment to `engine.applyRuntimeSafetyAssessment(assessRuntimeSafety(snapshot))`. Severe pressure blocks new generations and stops an active generation.
-
-## Optional online model discovery
-
-The Hugging Face catalog module performs public API requests only when the host calls it. Inference remains local; catalog search is not required to load or run an already-imported GGUF model.
+The host should call `GenerationSettingsStore.get()` and `toGenerateOptions()` to apply saved generation preferences to chat requests.
 
 ## Current status
 
-This branch contains a typed LLM core and reusable device-tuning services. It does **not** yet include a complete Android application shell, a native Android hardware/thermal bridge, a distributable APK, or Infinix Note Edge benchmark results. Those require an Android build and device validation.
+This branch contains a typed LLM core, native llama.rn integration, GGUF registry/downloader utilities, prompt and retrieval helpers, device-aware resource planning, persisted device/generation preferences, model-fit advice, and automated device-policy tests.
 
-See [engine architecture](docs/ENGINE_ARCHITECTURE.md), [LLM feature notes](docs/LLM_FEATURES.md), [device tuning](docs/DEVICE_TUNING.md), and [upstream fork research](docs/UPSTREAM_FORKS.md).
+It does **not** yet include a complete Android application shell, native Android hardware/thermal/battery bridge, custom Mali Vulkan build, distributable APK, or Infinix Note Edge benchmark results. Those require native host integration and physical-device validation.
+
+## License and upstream notices
+
+Review [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and each upstream dependency's license before redistribution.
