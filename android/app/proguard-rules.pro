@@ -1,0 +1,2 @@
+-keep class com.rnllama.** { *; }
+-keep class com.offlinellm.** { *; }
