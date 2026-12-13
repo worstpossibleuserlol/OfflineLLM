@@ -484,7 +484,7 @@ export default function App() {
 
       let sources: WebSearchResult[] = [];
       let webContext = '';
-      if (webEnabled) {
+      if (webEnabled && prompt.trim()) {
         setWebStatus('Checking internet search…');
         try {
           const response = await webSearch.search(question, 6);
