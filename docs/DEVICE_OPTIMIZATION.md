@@ -17,7 +17,7 @@
 4. Thermal-aware workload reduction and critical-pressure blocking.
 5. Battery-saver-aware performance mode.
 6. GPU offload opt-in only with a real compatible backend and RAM/thermal headroom.
-7. Model-fit estimate before model loading.
+7. Model-fit estimate before model loading; `DeviceTuningService.createModelPreflight()` combines the fit estimate and device policy so the host can block clearly oversized models before calling llama.cpp.
 8. Runtime verification after model load.
 
 ## Recommended device-validation workflow
