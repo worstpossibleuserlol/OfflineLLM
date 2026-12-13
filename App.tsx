@@ -426,8 +426,13 @@ export default function App() {
   }
 
   async function sendMessage(): Promise<void> {
-    const question = prompt.trim();
-    if (!question || busy) return;
+    const stagedAttachments = attachments;
+    const question = prompt.trim() || (
+      stagedAttachments.some((item) => item.kind === 'image' || item.kind === 'video')
+        ? 'Please analyze the attached media.'
+        : 'Please read and analyze the attached file(s).'
+    );
+    if ((!prompt.trim() && stagedAttachments.length === 0) || busy) return;
     if (!engine.getEngineStatus().modelLoaded) {
       Alert.alert('No model loaded', 'Import a GGUF file in Models, then load it before sending a message.');
       setTab('Models');
@@ -436,6 +441,25 @@ export default function App() {
     if (!conversationId) {
       Alert.alert('No chat selected', 'Create a new chat before sending a message.');
       return;
+    }
+    const hasVisualMedia = stagedAttachments.some((item) => item.kind === 'image' || item.kind === 'video');
+    if (hasVisualMedia) {
+      try {
+        const enabled = await engine.isMultimodalEnabled();
+        const support = enabled ? await engine.getMultimodalSupport() : null;
+        if (!enabled || !support?.vision) {
+          Alert.alert(
+            'Vision is not enabled',
+            'Load a compatible vision GGUF model, then open Models and import its matching mmproj projector before sending images or videos.',
+          );
+          setTab('Models');
+          return;
+        }
+      } catch (error) {
+        Alert.alert('Vision is not available', errorText(error));
+        setTab('Models');
+        return;
+      }
     }
 
     setBusy(true);
@@ -447,9 +471,15 @@ export default function App() {
     setWebStatus('');
 
     try {
-      const stored = await conversationStore.appendMessage(conversationId, 'user', question);
+      const stored = await conversationStore.appendMessage(
+        conversationId,
+        'user',
+        question,
+        stagedAttachments,
+      );
       const updatedMessages = [...messages, stored.message];
       setMessages(updatedMessages);
+      setAttachments([]);
       await refreshChats();
 
       let sources: WebSearchResult[] = [];
@@ -471,7 +501,22 @@ export default function App() {
 
       const engineMessages: ChatMessage[] = [
         { role: 'system', content: SYSTEM_PROMPT },
-        ...updatedMessages.map((item) => ({ role: item.role, content: item.content })),
+        ...updatedMessages.map((item) => {
+          const textFiles = item.attachments?.filter((attachment) => attachment.kind === 'file') ?? [];
+          const fileContext = textFiles.map((attachment) =>
+            '\n\n[Attached file: ' + attachment.name + ']\n' + (attachment.textContent ?? ''),
+          ).join('');
+          const mediaParts = (item.attachments ?? [])
+            .filter((attachment) => attachment.kind === 'image' || attachment.kind === 'video')
+            .map((attachment) => attachment.kind === 'image'
+              ? { type: 'image_url', image_url: { url: attachment.uri } }
+              : { type: 'video_url', video_url: { url: attachment.uri } });
+          return {
+            role: item.role,
+            content: item.content + fileContext,
+            ...(mediaParts.length ? { mediaParts } : {}),
+          };
+        }),
       ];
       if (webContext) {
         const lastIndex = engineMessages.length - 1;
