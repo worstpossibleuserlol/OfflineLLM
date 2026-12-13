@@ -6,6 +6,11 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.database.Cursor
 import android.net.Uri
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLDisplay
+import android.opengl.EGLSurface
+import android.opengl.GLES20
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
@@ -110,6 +115,13 @@ class OfflineLLMNativeModule(
       result.putBoolean("isCharging", charging)
       result.putString("primaryAbi", Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown")
       result.putString("hardwareChip", Build.HARDWARE ?: "unknown")
+      val gpuInfo = readGpuInfo()
+      result.putString("gpuVendor", gpuInfo.first)
+      result.putString("gpuRenderer", gpuInfo.second)
+      result.putString("openGlVersion", gpuInfo.third)
+      val storage = StatFs(appContext.filesDir.absolutePath)
+      result.putDouble("storageAvailableMB", storage.availableBytes.toDouble() / (1024.0 * 1024.0))
+      result.putDouble("storageTotalMB", storage.totalBytes.toDouble() / (1024.0 * 1024.0))
 
       if (capacity in 0..100) result.putInt("batteryLevelPercent", capacity)
       else result.putNull("batteryLevelPercent")
@@ -123,6 +135,70 @@ class OfflineLLMNativeModule(
       promise.resolve(result)
     } catch (error: Exception) {
       promise.reject("E_HARDWARE", "Could not read Android hardware state.", error)
+    }
+  }
+
+  /** Read actual GL renderer strings using a temporary off-screen ES2 context. */
+  private fun readGpuInfo(): Triple<String, String, String> {
+    var display: EGLDisplay? = null
+    var surface: EGLSurface? = null
+    var context: android.opengl.EGLContext? = null
+    var initialized = false
+    try {
+      display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+      if (display == EGL14.EGL_NO_DISPLAY) return Triple("unknown", "unknown", "unknown")
+      val versions = IntArray(2)
+      initialized = EGL14.eglInitialize(display, versions, 0, versions, 1)
+      if (!initialized) return Triple("unknown", "unknown", "unknown")
+
+      val configAttributes = intArrayOf(
+        EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+        EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+        EGL14.EGL_RED_SIZE, 8,
+        EGL14.EGL_GREEN_SIZE, 8,
+        EGL14.EGL_BLUE_SIZE, 8,
+        EGL14.EGL_NONE,
+      )
+      val configs = arrayOfNulls<EGLConfig>(1)
+      val count = IntArray(1)
+      if (!EGL14.eglChooseConfig(display, configAttributes, 0, configs, 0, 1, count, 0) ||
+          count[0] == 0) return Triple("unknown", "unknown", "unknown")
+      val config = configs[0] ?: return Triple("unknown", "unknown", "unknown")
+
+      context = EGL14.eglCreateContext(
+        display, config, EGL14.EGL_NO_CONTEXT,
+        intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0,
+      )
+      if (context == EGL14.EGL_NO_CONTEXT) return Triple("unknown", "unknown", "unknown")
+      surface = EGL14.eglCreatePbufferSurface(
+        display, config,
+        intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0,
+      )
+      if (surface == EGL14.EGL_NO_SURFACE ||
+          !EGL14.eglMakeCurrent(display, surface, surface, context)) {
+        return Triple("unknown", "unknown", "unknown")
+      }
+
+      return Triple(
+        GLES20.glGetString(GLES20.GL_VENDOR) ?: "unknown",
+        GLES20.glGetString(GLES20.GL_RENDERER) ?: "unknown",
+        GLES20.glGetString(GLES20.GL_VERSION) ?: "unknown",
+      )
+    } catch (_: Exception) {
+      return Triple("unknown", "unknown", "unknown")
+    } finally {
+      if (display != null && display != EGL14.EGL_NO_DISPLAY && initialized) {
+        EGL14.eglMakeCurrent(
+          display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT,
+        )
+        if (surface != null && surface != EGL14.EGL_NO_SURFACE) {
+          EGL14.eglDestroySurface(display, surface)
+        }
+        if (context != null && context != EGL14.EGL_NO_CONTEXT) {
+          EGL14.eglDestroyContext(display, context)
+        }
+        EGL14.eglTerminate(display)
+      }
     }
   }
 
