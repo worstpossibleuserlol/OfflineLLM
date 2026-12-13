@@ -20,6 +20,8 @@ OfflineLLM is an Android-focused, on-device LLM runtime project. It uses PocketP
 
 - Load and unload local GGUF models.
 - Stream tokens, stop generation, and inspect completion status.
+- Keep offline chat history with search, rename, delete, and JSON backup import/export.
+- Build context-safe prompts that trim older whole messages while preserving system instructions and the newest request.
 - Read GGUF model metadata and model chat-template capabilities.
 - Show a loaded-model announcement (for example, “LLM model loaded: Qwen3 0.6B Instruct”) with a structured model-information summary and active runtime settings.
 - Apply/list/remove LoRA adapters and initialize supported vision/audio projector models.
@@ -43,7 +45,7 @@ OfflineLLM includes separate safety profiles for **Mali, Adreno, Xclipse, and un
 - Thermal and low-memory signals reduce workload or block model loading / generation when pressure is severe.
 - Model-fit advice estimates model file, KV-cache, and compute memory against a configurable safety reserve; `createModelPreflight()` can block a clearly over-budget model before native allocation.
 
-See [model loading and runtime controls](docs/MODEL_LOADING.md), [LLM features](docs/LLM_FEATURES.md), [device tuning](docs/DEVICE_TUNING.md), [device optimization](docs/DEVICE_OPTIMIZATION.md), [Android acceleration](docs/ANDROID_ACCELERATION.md), and [generation settings](docs/GENERATION_SETTINGS.md).
+See [chat history and context budgeting](docs/CHAT_HISTORY.md), [model loading and runtime controls](docs/MODEL_LOADING.md), [LLM features](docs/LLM_FEATURES.md), [device tuning](docs/DEVICE_TUNING.md), [device optimization](docs/DEVICE_OPTIMIZATION.md), [Android acceleration](docs/ANDROID_ACCELERATION.md), and [generation settings](docs/GENERATION_SETTINGS.md).
 
 ## Install and validate the core
 
@@ -68,7 +70,7 @@ The host should call `GenerationSettingsStore.get()` and `toGenerateOptions()` t
 
 ## Current status
 
-This branch contains a typed LLM core, native llama.rn integration, GGUF registry/downloader utilities, prompt and retrieval helpers, device-aware resource planning, persisted device/generation preferences, model-fit advice, and automated device-policy tests.
+This branch contains a typed LLM core, native llama.rn integration, GGUF registry/downloader utilities, prompt and retrieval helpers, offline conversation history and backup, context-window budgeting, device-aware resource planning, persisted device/generation preferences, model-fit advice, and automated regression tests.
 
 It does **not** yet include a complete Android application shell, native Android hardware/thermal/battery bridge, custom Mali Vulkan build, distributable APK, or Infinix Note Edge benchmark results. Those require native host integration and physical-device validation.
 
