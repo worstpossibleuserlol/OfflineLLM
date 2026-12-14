@@ -164,7 +164,7 @@ test('tool execution is allow-listed, schema-checked, and approval-gated', async
   assert.throws(() => tools.validate({
     name: 'add_numbers',
     arguments: { a: 2, b: 3, command: 'unexpected' },
-  }), /Unexpected tool argument/i);
+  }), /additional properties/i);
   assert.throws(() => tools.validate({ name: 'not_registered', arguments: {} }), /not allow-listed/i);
 });
 
