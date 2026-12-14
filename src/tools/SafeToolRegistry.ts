@@ -1,129 +1,147 @@
+import Ajv2020 from 'ajv/dist/2020';
+import type { AnySchema, ValidateFunction } from 'ajv';
+import addFormats from 'ajv-formats';
 import type { ParsedToolCall } from '../engine/types';
 
-export type ToolPropertyType = 'string' | 'number' | 'integer' | 'boolean';
-export type ToolPropertySchema = {
-  type: ToolPropertyType;
-  enum?: Array<string | number | boolean>;
-  minLength?: number;
-  maxLength?: number;
-  minimum?: number;
-  maximum?: number;
-};
-export type ToolObjectSchema = {
-  type: 'object';
-  properties: Record<string, ToolPropertySchema>;
-  required?: string[];
-  additionalProperties?: boolean;
-};
+export type ToolPropertyType = string;
+export type ToolPropertySchema = Record<string, unknown>;
+export type ToolObjectSchema = Record<string, unknown> & { type: 'object' };
 export type SafeToolDefinition = {
   name: string;
   description: string;
+  /** JSON Schema Draft 2020-12 object schema for the tool arguments. */
   parameters: ToolObjectSchema;
-  /** Defaults to true. Only trusted, non-mutating tools should disable approval. */
+  /** Defaults to true. Tool execution is approval-gated unless explicitly disabled. */
   requiresApproval?: boolean;
 };
 export type ToolHandler = (args: Record<string, unknown>) => Promise<unknown> | unknown;
 
-type RegisteredTool = { definition: SafeToolDefinition; handler: ToolHandler };
+type RegisteredTool = {
+  definition: SafeToolDefinition;
+  handler: ToolHandler;
+  validate: ValidateFunction;
+};
 
-function validateDefinition(definition: SafeToolDefinition): void {
+const MAX_SCHEMA_CHARS = 65_536;
+const MAX_SCHEMA_NODES = 4096;
+const MAX_SCHEMA_DEPTH = 48;
+
+const ajv = new Ajv2020({
+  allErrors: true,
+  strict: false,
+  validateFormats: true,
+  allowUnionTypes: true,
+});
+addFormats(ajv);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+function cloneJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function assertLocalReferences(schema: unknown): void {
+  const stack: Array<{ value: unknown; depth: number }> = [{ value: schema, depth: 0 }];
+  const seen = new WeakSet<object>();
+  let visited = 0;
+
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    visited += 1;
+    if (visited > MAX_SCHEMA_NODES || current.depth > MAX_SCHEMA_DEPTH) {
+      throw new Error('Tool JSON Schema exceeds the supported complexity limits.');
+    }
+    if (typeof current.value !== 'object' || current.value === null) continue;
+    if (seen.has(current.value)) throw new Error('Tool JSON Schema must not contain cyclic object references.');
+    seen.add(current.value);
+
+    if (Array.isArray(current.value)) {
+      for (const item of current.value) stack.push({ value: item, depth: current.depth + 1 });
+      continue;
+    }
+    for (const [key, value] of Object.entries(current.value)) {
+      if (key === '$ref' || key === '$dynamicRef' || key === '$recursiveRef') {
+        if (typeof value !== 'string' || !value.startsWith('#')) {
+          throw new Error('Tool JSON Schema references must be local; remote schema loading is disabled.');
+        }
+      }
+      if (typeof value === 'object' && value !== null) {
+        stack.push({ value, depth: current.depth + 1 });
+      }
+    }
+  }
+}
+
+function validateDefinition(definition: SafeToolDefinition): {
+  definition: SafeToolDefinition;
+  validate: ValidateFunction;
+} {
   if (!/^[a-zA-Z][a-zA-Z0-9_.-]{0,63}$/.test(definition.name)) {
     throw new Error('Tool name must be 1 to 64 safe identifier characters.');
   }
-  if (!definition.description.trim() || definition.description.length > 1000) {
+  if (typeof definition.description !== 'string' ||
+      !definition.description.trim() || definition.description.length > 1000) {
     throw new Error('Tool description must contain 1 to 1,000 characters.');
   }
-  if (definition.parameters.type !== 'object' ||
-      typeof definition.parameters.properties !== 'object' ||
-      definition.parameters.properties === null ||
-      Object.keys(definition.parameters.properties).length > 32) {
-    throw new Error('Tool parameters must be a JSON object schema with at most 32 properties.');
+  if (!isPlainObject(definition.parameters) || definition.parameters.type !== 'object') {
+    throw new Error('Tool parameters must be a JSON Schema object schema.');
   }
-  const names = new Set(Object.keys(definition.parameters.properties));
-  for (const required of definition.parameters.required ?? []) {
-    if (!names.has(required)) throw new Error(`Required tool property "${required}" is not defined.`);
-  }
-  for (const [name, schema] of Object.entries(definition.parameters.properties)) {
-    if (!/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(name) ||
-        !['string', 'number', 'integer', 'boolean'].includes(schema.type)) {
-      throw new Error(`Tool property "${name}" has an unsupported schema.`);
-    }
-    if (schema.minLength !== undefined && (!Number.isInteger(schema.minLength) || schema.minLength < 0)) {
-      throw new Error(`Tool property "${name}" has an invalid minLength.`);
-    }
-    if (schema.maxLength !== undefined && (!Number.isInteger(schema.maxLength) || schema.maxLength < 0)) {
-      throw new Error(`Tool property "${name}" has an invalid maxLength.`);
-    }
-    if (schema.minimum !== undefined && !Number.isFinite(schema.minimum)) {
-      throw new Error(`Tool property "${name}" has an invalid minimum.`);
-    }
-    if (schema.maximum !== undefined && !Number.isFinite(schema.maximum)) {
-      throw new Error(`Tool property "${name}" has an invalid maximum.`);
-    }
-    if (schema.enum && (!Array.isArray(schema.enum) || schema.enum.length > 100)) {
-      throw new Error(`Tool property "${name}" has an invalid enum.`);
-    }
-  }
-}
 
-function validateArguments(
-  schema: ToolObjectSchema,
-  args: Record<string, unknown>,
-): Record<string, unknown> {
-  const properties = schema.properties;
-  const required = schema.required ?? [];
-  for (const key of required) {
-    if (!(key in args)) throw new Error(`Missing required tool argument: ${key}`);
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(definition.parameters);
+  } catch {
+    throw new Error('Tool JSON Schema must contain only serializable JSON values.');
   }
-  if (schema.additionalProperties !== true) {
-    for (const key of Object.keys(args)) {
-      if (!(key in properties)) throw new Error(`Unexpected tool argument: ${key}`);
-    }
+  if (!serialized || serialized.length > MAX_SCHEMA_CHARS) {
+    throw new Error('Tool JSON Schema exceeds the supported size limit.');
   }
-  for (const [key, value] of Object.entries(args)) {
-    const property = properties[key];
-    if (!property) continue;
-    const validType = property.type === 'string' ? typeof value === 'string' :
-      property.type === 'number' ? typeof value === 'number' && Number.isFinite(value) :
-      property.type === 'integer' ? typeof value === 'number' && Number.isInteger(value) :
-      typeof value === 'boolean';
-    if (!validType) throw new Error(`Tool argument "${key}" must be ${property.type}.`);
-    if (typeof value === 'string') {
-      if (property.minLength !== undefined && value.length < property.minLength) {
-        throw new Error(`Tool argument "${key}" is too short.`);
-      }
-      if (property.maxLength !== undefined && value.length > property.maxLength) {
-        throw new Error(`Tool argument "${key}" is too long.`);
-      }
-    }
-    if (typeof value === 'number') {
-      if (property.minimum !== undefined && value < property.minimum) {
-        throw new Error(`Tool argument "${key}" is below its minimum.`);
-      }
-      if (property.maximum !== undefined && value > property.maximum) {
-        throw new Error(`Tool argument "${key}" is above its maximum.`);
-      }
-    }
-    if (property.enum && !property.enum.includes(value as string | number | boolean)) {
-      throw new Error(`Tool argument "${key}" is not an allowed value.`);
-    }
+  assertLocalReferences(definition.parameters);
+
+  const schema = cloneJson(definition.parameters) as AnySchema;
+  if (!ajv.validateSchema(schema)) {
+    const message = ajv.errors?.[0]?.message ?? 'unknown schema error';
+    throw new Error('Tool JSON Schema is invalid: ' + message);
   }
-  return { ...args };
+
+  let validate: ValidateFunction;
+  try {
+    validate = ajv.compile(schema);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'schema compilation failed';
+    throw new Error('Tool JSON Schema could not be compiled: ' + message);
+  }
+
+  return {
+    definition: {
+      ...definition,
+      parameters: schema as ToolObjectSchema,
+    },
+    validate,
+  };
 }
 
 /**
- * Model tool calls are proposals, not commands. Hosts must pass an explicit
- * approval value before a registered handler can run.
+ * Model tool calls are proposals, not commands. Arguments are validated against
+ * JSON Schema Draft 2020-12, including nested objects, arrays, composition,
+ * references within the schema and standard formats. Remote refs are disabled.
  */
 export class SafeToolRegistry {
   private readonly tools = new Map<string, RegisteredTool>();
 
   register(definition: SafeToolDefinition, handler: ToolHandler): void {
-    validateDefinition(definition);
+    const validated = validateDefinition(definition);
     if (this.tools.has(definition.name)) {
-      throw new Error(`Tool "${definition.name}" is already registered.`);
+      throw new Error('Tool "' + definition.name + '" is already registered.');
     }
-    this.tools.set(definition.name, { definition: { ...definition }, handler });
+    this.tools.set(definition.name, {
+      ...validated,
+      handler,
+    });
   }
 
   unregister(name: string): boolean {
@@ -131,22 +149,30 @@ export class SafeToolRegistry {
   }
 
   definitions(): SafeToolDefinition[] {
-    return [...this.tools.values()].map(({ definition }) => ({
-      ...definition,
-      parameters: {
-        ...definition.parameters,
-        properties: { ...definition.parameters.properties },
-        required: [...(definition.parameters.required ?? [])],
-      },
-    }));
+    return [...this.tools.values()].map(({ definition }) => cloneJson(definition));
   }
 
-  validate(call: ParsedToolCall): { name: string; arguments: Record<string, unknown>; requiresApproval: boolean } {
+  validate(call: ParsedToolCall): {
+    name: string;
+    arguments: Record<string, unknown>;
+    requiresApproval: boolean;
+  } {
     const registered = this.tools.get(call.name);
-    if (!registered) throw new Error(`Tool "${call.name}" is not allow-listed.`);
+    if (!registered) throw new Error('Tool "' + call.name + '" is not allow-listed.');
+    if (!isPlainObject(call.arguments)) {
+      throw new Error('Tool arguments must be a JSON object.');
+    }
+    if (!registered.validate(call.arguments)) {
+      const errors = (registered.validate.errors ?? []).slice(0, 8).map((error) => {
+        const location = error.instancePath || '/';
+        return location + ' ' + (error.message ?? 'does not satisfy the schema');
+      });
+      throw new Error('Tool arguments do not match the JSON Schema: ' + errors.join('; '));
+    }
+
     return {
       name: call.name,
-      arguments: validateArguments(registered.definition.parameters, call.arguments),
+      arguments: cloneJson(call.arguments),
       requiresApproval: registered.definition.requiresApproval !== false,
     };
   }
@@ -154,9 +180,10 @@ export class SafeToolRegistry {
   async execute(call: ParsedToolCall, userApproved = false): Promise<unknown> {
     const validated = this.validate(call);
     if (validated.requiresApproval && userApproved !== true) {
-      throw new Error(`Tool "${call.name}" requires explicit user approval.`);
+      throw new Error('Tool "' + call.name + '" requires explicit user approval.');
     }
-    const registered = this.tools.get(validated.name)!;
+    const registered = this.tools.get(validated.name);
+    if (!registered) throw new Error('Tool "' + validated.name + '" is no longer registered.');
     return registered.handler(validated.arguments);
   }
 }
