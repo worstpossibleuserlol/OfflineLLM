@@ -294,12 +294,18 @@ class ModelManager(
 
         var contextSize = 2048
         var chatTemplate = ""
+        val reader = GGUFReader()
         try {
-            val reader = GGUFReader()
             reader.load(file.absolutePath)
-            contextSize = reader.getContextSize()?.toInt() ?: 2048
+            contextSize = reader.getContextSize()
+                ?.takeIf { it in 1..131072 }
+                ?.toInt()
+                ?: 2048
             chatTemplate = reader.getChatTemplate() ?: ""
-        } catch (_: Exception) {}
+        } finally {
+            // A rejected or successfully indexed file must not retain native GGUF metadata.
+            reader.close()
+        }
 
         val modelInfo = ModelInfo(
             name = file.nameWithoutExtension.replace("_", " ").replace("-", " "),
