@@ -321,3 +321,88 @@ test('hybrid retrieval validates query, weights, and BM25 parameters', () => {
   }), /weights/i);
   assert.throws(() => rankDocumentsHybrid('model', [1, 0], documents, 5, { b: 2 }), /parameters/i);
 });
+
+
+test('tool arguments validate nested JSON Schema 2020-12 constraints', async () => {
+  const tools = new SafeToolRegistry();
+  tools.register({
+    name: 'create_event',
+    description: 'Create a validated calendar event.',
+    parameters: {
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      type: 'object',
+      properties: {
+        title: { type: 'string', minLength: 3, maxLength: 80, pattern: '^[A-Z]' },
+        email: { type: 'string', format: 'email' },
+        attendees: {
+          type: 'array',
+          minItems: 1,
+          uniqueItems: true,
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', minLength: 1 },
+              role: { type: 'string', enum: ['host', 'guest'] },
+              seats: { type: 'integer', minimum: 1, maximum: 12 },
+            },
+            required: ['name', 'role', 'seats'],
+            additionalProperties: false,
+          },
+        },
+        timezone: { '$ref': '#/$defs/timezone' },
+      },
+      required: ['title', 'email', 'attendees', 'timezone'],
+      additionalProperties: false,
+      $defs: {
+        timezone: { type: 'string', enum: ['Asia/Jakarta', 'UTC'] },
+      },
+    },
+  }, async (args) => args);
+
+  const good = {
+    title: 'Project sync',
+    email: 'team@example.com',
+    attendees: [{ name: 'Alex', role: 'host', seats: 2 }],
+    timezone: 'Asia/Jakarta',
+  };
+  const validated = tools.validate({ name: 'create_event', arguments: good });
+  assert.equal(validated.arguments.title, 'Project sync');
+  await assert.rejects(() => tools.execute({
+    name: 'create_event',
+    arguments: good,
+  }), /approval/i);
+  assert.deepEqual(await tools.execute({
+    name: 'create_event',
+    arguments: good,
+  }, true), good);
+
+  assert.throws(() => tools.validate({
+    name: 'create_event',
+    arguments: { ...good, attendees: [{ name: '', role: 'admin', seats: 0 }] },
+  }), /JSON Schema/i);
+  assert.throws(() => tools.validate({
+    name: 'create_event',
+    arguments: { ...good, email: 'not-an-email' },
+  }), /JSON Schema/i);
+  assert.throws(() => tools.validate({
+    name: 'create_event',
+    arguments: { ...good, extra: true },
+  }), /JSON Schema/i);
+});
+
+test('tool JSON Schema rejects remote references and malformed definitions', () => {
+  const tools = new SafeToolRegistry();
+  assert.throws(() => tools.register({
+    name: 'remote_ref',
+    description: 'Must not load remote schemas.',
+    parameters: {
+      type: 'object',
+      properties: { value: { '$ref': 'https://example.com/schema.json' } },
+    },
+  }, () => null), /local/i);
+  assert.throws(() => tools.register({
+    name: 'bad_schema',
+    description: 'Invalid schema.',
+    parameters: { type: 'object', properties: { count: { type: 'made-up' } } },
+  }, () => null), /invalid|compile/i);
+});
