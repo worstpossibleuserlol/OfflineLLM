@@ -127,7 +127,6 @@ class ModelManager(
             java.nio.file.Files.move(
                 staging.toPath(),
                 destination.toPath(),
-                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
             )
             stagedFile = null
 
