@@ -122,8 +122,8 @@ class ModelManager(
             }
 
             val destination = nextAvailableModelFile(fileName)
-            // Both files are in the private models directory. Atomic move preserves
-            // any existing model and never requests REPLACE_EXISTING.
+            // Both files are in the private models directory. This move never requests
+            // REPLACE_EXISTING, so it cannot silently overwrite an existing model.
             java.nio.file.Files.move(
                 staging.toPath(),
                 destination.toPath(),
@@ -298,7 +298,7 @@ class ModelManager(
         try {
             reader.load(file.absolutePath)
             contextSize = reader.getContextSize()
-                ?.takeIf { it in 1..131072 }
+                ?.takeIf { it > 0L && it <= 131072L }
                 ?.toInt()
                 ?: 2048
             chatTemplate = reader.getChatTemplate() ?: ""
