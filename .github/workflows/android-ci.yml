@@ -36,7 +36,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ndk="$(grep -oP 'ndkVersionPinned = "\\K[^"]+' smollm/build.gradle.kts)"
+          ndk="$(awk -F'"' '/val ndkVersionPinned =/ { print $2; exit }' smollm/build.gradle.kts)"
           echo "Installing Android NDK ${ndk}"
           yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-37" \
