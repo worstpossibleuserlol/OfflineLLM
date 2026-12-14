@@ -1,56 +1,114 @@
-# OfflineLLM — integration core
+# OfflineLLM
 
-This branch is the **backend/core integration stage** for a mobile offline-LLM project. It deliberately contains no app screens, navigation, styling, or Android native binaries yet.
+OfflineLLM is an Android app for running GGUF language models locally. This repository combines an Android client based on [jegly/OfflineLLM](https://github.com/jegly/OfflineLLM) with a separately testable TypeScript integration core.
 
-Six upstream LLM projects contribute selected feature ideas and integration boundaries. The goal is to build a coherent core rather than blindly combine six unrelated app codebases with incompatible runtimes and model formats.
+**The Android runtime currently supported by the app is llama.cpp with GGUF models.** MLC-LLM and MNN are not installed or selectable runtimes in this build.
 
-## Six upstreams
+## Android app
 
-| Project | Integrated direction |
+- Kotlin + Jetpack Compose UI.
+- llama.cpp native inference through the `smollm` JNI module.
+- GGUF import through Android's system document picker.
+- Local conversation storage with Room.
+- Streaming responses, configurable sampling, system prompts and chat export/import.
+- Optional Vulkan GPU offload with CPU fallback where supported by the runtime.
+- Device/backend diagnostics and conservative runtime controls.
+- Biometric lock and local settings protection.
+- System text-to-speech support.
+- No `INTERNET` permission in the Android manifest.
+
+### Device support
+
+| Requirement | Current setting |
 |---|---|
-| [jegly/OfflineLLM](https://github.com/jegly/OfflineLLM) | Android offline-first operation, device-aware resource controls and local privacy |
-| [PocketPal AI](https://github.com/a-ghorbani/pocketpal-ai) | Model management, assistant profiles, speech workflows, tool workflows and benchmark ideas |
-| [llama.cpp](https://github.com/ggml-org/llama.cpp) | GGUF runtime target, quantized model support, embeddings and structured generation |
-| [MLC LLM](https://github.com/mlc-ai/mlc-llm) | Compiled runtime packages and Android GPU backend extension point |
-| [MNN / MNN-LLM](https://github.com/alibaba/MNN) | Lightweight mobile runtime and multimodal backend extension point |
-| [LocalAI](https://github.com/mudler/LocalAI) | Optional OpenAI-compatible local-server connection |
+| Android | Android 13 / API 33 or newer |
+| ABI | `arm64-v8a` |
+| Model format | GGUF |
+| Inference runtime | llama.cpp |
+| GPU | Vulkan when the device and packaged backend support it; otherwise CPU |
 
-See [upstream integration details](docs/UPSTREAM_INTEGRATIONS.md) for feature mapping, licenses, and what is currently implemented versus waiting on native runtime work.
+The app does not download models itself yet. Import a GGUF file using the in-app model picker. Model size, context size, available RAM and GPU behavior vary by device; a GPU being present does not guarantee that offload will be faster.
 
-## Core features in this branch
+## Integration core
 
-- **Backend registry:** explicit model-format and runtime compatibility for GGUF, MLC packages, MNN-converted models and API-served models. No silent backend fallback.
-- **Model library:** register local GGUF, MLC and MNN assets; validate formats, app-private storage location and file sizes; optionally record SHA-256 and verify file integrity. Removing a record does not delete the model file unless explicitly requested.
-- **LocalAI connector:** model listing and non-streaming chat completions, JSON/JSON-schema response options, and tool-call return support. Private/loopback HTTP is allowed; public endpoints require HTTPS and explicit opt-in.
-- **Assistant profiles:** local storage adapter for reusable assistants with system prompts, preferred model URI, tool allow-lists and per-profile generation settings.
-- **Safe tool calling:** tool allow-list, restricted JSON argument schema validation, and explicit host approval before a model-proposed tool runs.
-- **Local RAG:** document chunking, pluggable on-device embeddings, persistent vector index, cosine retrieval and source-labelled context. Embeddings are pinned to an embedding-model key to prevent mixing incompatible vector spaces.
-- **GGUF compatibility and fit estimation:** reads architecture metadata, estimates KV-cache size, and assesses model memory against an explicit reserve.
-- **Mali / Adreno optimization:** prefers Mali Vulkan/OpenCL or Adreno OpenCL/Vulkan only when the installed runtime reports a matching device. GPU offload requires opt-in, known free memory and safe thermals; otherwise CPU is selected.
-- **Offline voice adapter registry:** defines and validates local ASR/TTS providers, language support, memory requirements and offline-only restrictions. Actual speech engines must be supplied by native adapters.
-- **Benchmark history analytics:** group measured runs by model, device and backend and compare median throughput without inventing missing measurements.
+The `src/` directory contains platform-neutral TypeScript services. They are validated separately from the Android app and are not all wired into the Compose UI or JNI runtime yet.
 
-## Runtime status
+Current core modules include:
 
-This repository currently contains TypeScript core logic only. Native inference and speech adapters are not installed in this branch:
+- Hugging Face GGUF catalogue, repository metadata and resumable download logic. The download engine uses an injected storage adapter; Android's private-file adapter and UI integration are still required.
+- Hybrid RAG ranking combining semantic similarity and BM25 lexical retrieval.
+- Persistent chat history with immutable branches, edit-as-new-branch and regeneration points.
+- JSON Schema Draft 2020-12 validation for proposed tool arguments, with explicit approval before execution.
+- Model-library, GGUF compatibility, model-fit and device optimization helpers.
+- Assistant profile persistence and a local voice-runtime adapter registry.
+- An optional LocalAI HTTP client for supported non-Android hosts.
 
-| Runtime | Current status |
-|---|---|
-| llama.cpp | Adapter required; GGUF runtime target |
-| MLC LLM | Adapter and converted MLC model package required |
-| MNN-LLM | Adapter and converted MNN model required |
-| LocalAI | Optional external server; not an embedded/offline engine |
-| ASR / TTS | Adapter contracts present; native speech engines not bundled |
+These TypeScript modules are not a claim that the matching feature is already available inside the Android app.
 
-The backend registry will not report a native runtime as available until its adapter is registered. A GPU name alone never enables acceleration.
+## Build and validate
 
-## Validate
+### TypeScript core
 
-Requires Node.js 22+.
+Requires Node.js 22 or newer.
 
-```sh
+```bash
 npm install
 npm run validate
 ```
 
-No Android APK, native inference, real-device GPU benchmark, bundled speech runtime, or UI is claimed in this core-only milestone.
+### Android APK
+
+The Android CI workflow builds the debug APK and unsigned release APK, runs Android unit tests, verifies the application ID and checks native-library alignment.
+
+The current native build uses:
+
+- JDK 21
+- Android NDK `27.2.12479018`
+- Android API 37
+- CMake 3.31.6
+- Vulkan-Headers and SPIRV-Headers
+- The pinned `llama.cpp` Git submodule
+
+Clone with submodules:
+
+```bash
+git clone --recurse-submodules https://github.com/worstpossibleuserlol/OfflineLLM.git
+cd OfflineLLM
+```
+
+Prepare the Android SDK/NDK and Khronos header checkouts as done in [Android CI](.github/workflows/android-ci.yml), then run:
+
+```bash
+./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+```
+
+Outputs:
+
+- Debug: `app/build/outputs/apk/debug/app-debug.apk`
+- Unsigned release: `app/build/outputs/apk/release/app-release-unsigned.apk`
+
+The unsigned APK is a build artifact, not a publish-ready signed distribution. A release signer and controlled signing process must be configured before publishing.
+
+## Known gaps before a full release
+
+These are intentionally not advertised as completed Android features:
+
+- MLC-LLM Android runtime and model-specific compiled model packages.
+- MNN native runtime and model conversion/adapter.
+- Hugging Face downloader connected to Android's private storage and model UI.
+- Android-integrated embedding model, persistent hybrid RAG and document indexing UI.
+- Scanned-document OCR.
+- Bundled offline Whisper model weights and neural TTS model weights. The Android app currently exposes system TTS; the TypeScript voice module is an adapter contract.
+- Full schema-constrained local tool execution connected to llama.cpp generation.
+- Chat branching/edit/regenerate wired into Room and the Compose chat UI.
+- Image, video and arbitrary-file multimodal inference in the Android chat flow.
+- Physical-device validation across Mali and Adreno variants, low-memory/thermal soak tests and upgrade/migration testing.
+- A signed APK with release provenance and a completed dependency/license audit.
+
+See [release status](docs/RELEASE_STATUS.md) for the current validation checklist and evidence.
+
+## Upstream and licensing
+
+The Android UI and native integration layer are derived from [jegly/OfflineLLM](https://github.com/jegly/OfflineLLM) under Apache License 2.0, with package identity, project references and app-specific behavior modified for this fork. The `llama.cpp` submodule is separately licensed under MIT. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+The upstream third-party font binaries were deliberately not imported; the fork uses the system font family.
