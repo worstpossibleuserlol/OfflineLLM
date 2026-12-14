@@ -50,7 +50,14 @@ class SmolLM {
     suspend fun load(modelPath: String, params: InferenceParams = InferenceParams()) =
         withContext(Dispatchers.IO) {
             val ggufReader = GGUFReader()
-            ggufReader.load(modelPath)
+            val modelMetadata = try {
+                ggufReader.load(modelPath)
+                ggufReader.getContextSize() to ggufReader.getChatTemplate()
+            } finally {
+                // GGUFReader owns a native gguf_context; do not leak it between model loads.
+                ggufReader.close()
+            }
+
             // Clamp the GGUF's declared context to something a phone can actually
             // hold. Modern models advertise enormous training contexts — Qwen3.5-2B
             // declares 262144 — and honouring that verbatim allocates a KV cache and
@@ -63,9 +70,9 @@ class SmolLM {
                 fileSizeBytes > 1L * 1024 * 1024 * 1024 -> 8192L // 1–2 GB
                 else -> 8192L
             }
-            val rawContextSize = ggufReader.getContextSize() ?: DefaultParams.CONTEXT_SIZE
+            val rawContextSize = modelMetadata.first ?: DefaultParams.CONTEXT_SIZE
             val modelContextSize = minOf(rawContextSize, maxContextBySize)
-            val modelChatTemplate = ggufReader.getChatTemplate() ?: DefaultParams.CHAT_TEMPLATE
+            val modelChatTemplate = modelMetadata.second ?: DefaultParams.CHAT_TEMPLATE
             nativePtr = loadModel(
                 modelPath,
                 params.minP,
