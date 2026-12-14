@@ -26,6 +26,7 @@ const {
 const {
   summarizeBenchmarkHistory,
 } = require('../.test-build/benchmark/BenchmarkAnalytics.js');
+const { rankDocumentsHybrid } = require('../.test-build/retrieval/VectorSearch.js');
 const {
   detectGpuFamily,
   buildDeviceOptimizationPlan,
@@ -298,4 +299,25 @@ test('benchmark history reports measured medians by model, device, backend', () 
   assert.equal(records[0].sampleCount, 3);
   assert.equal(records[0].medianPromptTokensPerSecond, 20);
   assert.equal(records[0].medianGenerationTokensPerSecond, 40);
+});
+
+
+test('hybrid RAG combines semantic similarity with lexical BM25 ranking', () => {
+  const results = rankDocumentsHybrid('Mali thermal throttling', [1, 0], [
+    { id: 'semantic', text: 'GPU device performance under load.', embedding: [1, 0] },
+    { id: 'lexical', text: 'Mali thermal throttling and device temperature.', embedding: [0.2, 0.98] },
+    { id: 'unrelated', text: 'A recipe for vegetable soup.', embedding: [-1, 0] },
+  ], 3);
+  assert.equal(results[0].id, 'lexical');
+  assert.ok(results[0].lexicalScore > results[0].semanticScore);
+  assert.ok(results.every((item) => item.score >= 0 && item.score <= 1));
+});
+
+test('hybrid retrieval validates query, weights, and BM25 parameters', () => {
+  const documents = [{ id: 'one', text: 'local model', embedding: [1, 0] }];
+  assert.throws(() => rankDocumentsHybrid('', [1, 0], documents), /query/i);
+  assert.throws(() => rankDocumentsHybrid('model', [1, 0], documents, 5, {
+    semanticWeight: 0, lexicalWeight: 0,
+  }), /weights/i);
+  assert.throws(() => rankDocumentsHybrid('model', [1, 0], documents, 5, { b: 2 }), /parameters/i);
 });
