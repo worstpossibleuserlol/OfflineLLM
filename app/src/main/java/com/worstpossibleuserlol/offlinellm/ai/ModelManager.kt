@@ -80,55 +80,96 @@ class ModelManager(
     }
 
     suspend fun importModel(uri: Uri): Result<ModelInfo> = withContext(Dispatchers.IO) {
-        // Copy to a .part temp file and rename only after the copy is verified —
-        // otherwise an interrupted import leaves a truncated .gguf with a valid
-        // header that passes the magic check but fails at load with
-        // "tensor data is not within the file bounds".
-        val fileName = getFileNameFromUri(uri) ?: "imported_${System.currentTimeMillis()}.gguf"
-        val tempFile = File(modelsDir, "$fileName.part")
+        var stagedFile: File? = null
         try {
-            if (!fileName.endsWith(".gguf")) {
-                return@withContext Result.failure(Exception("Only GGUF format models are supported"))
+            val providerName = runCatching { getFileNameFromUri(uri)?.trim()?.takeIf { it.isNotEmpty() } }
+                .getOrNull()
+            val fileName = when {
+                providerName == null -> "imported_${System.currentTimeMillis()}.gguf"
+                else -> sanitizeGgufFileName(providerName)
+                    ?: return@withContext Result.failure(
+                        IllegalArgumentException("Selected file must have a valid .gguf filename.")
+                    )
             }
 
-            val expectedSize = getSizeFromUri(uri)
+            // Create an unpredictable, app-private staging file. Never derive a path
+            // from an untrusted document-provider filename.
+            val staging = File(modelsDir, ".model-import-${java.util.UUID.randomUUID()}.part")
+            if (!staging.createNewFile()) {
+                return@withContext Result.failure(IllegalStateException("Could not create an import staging file."))
+            }
+            stagedFile = staging
 
+            val expectedSize = getSizeFromUri(uri)
             val copiedBytes = context.contentResolver.openInputStream(uri)?.use { input ->
-                tempFile.outputStream().use { output ->
+                staging.outputStream().use { output ->
                     input.copyTo(output, bufferSize = 8192)
                 }
             } ?: return@withContext Result.failure(Exception("Could not read selected file"))
 
-            if (expectedSize != null && copiedBytes != expectedSize) {
-                tempFile.delete()
+            if (copiedBytes <= 0L || (expectedSize != null && copiedBytes != expectedSize)) {
                 return@withContext Result.failure(
                     Exception(
-                        "Import incomplete: copied $copiedBytes of $expectedSize bytes. " +
-                        "Check free storage and try again."
+                        "Import incomplete: copied $copiedBytes" +
+                            (expectedSize?.let { " of $it" } ?: "") +
+                            " bytes. Check free storage and try again."
                     )
                 )
             }
 
-            if (!validateGGUF(tempFile)) {
-                tempFile.delete()
+            if (!validateGGUF(staging)) {
                 return@withContext Result.failure(Exception("Invalid GGUF file format"))
             }
 
-            val destFile = File(modelsDir, fileName)
-            if (destFile.exists()) {
-                destFile.delete()
-            }
-            if (!tempFile.renameTo(destFile)) {
-                tempFile.delete()
-                return@withContext Result.failure(Exception("Could not finalise imported file"))
-            }
+            val destination = nextAvailableModelFile(fileName)
+            // Both files are in the private models directory. Atomic move preserves
+            // any existing model and never requests REPLACE_EXISTING.
+            java.nio.file.Files.move(
+                staging.toPath(),
+                destination.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            )
+            stagedFile = null
 
-            val modelInfo = registerModelIfNeeded(destFile, isBundled = false)
+            val modelInfo = try {
+                registerModelIfNeeded(destination, isBundled = false)
+            } catch (error: Exception) {
+                destination.delete()
+                throw error
+            }
             Result.success(modelInfo)
         } catch (e: Exception) {
-            tempFile.delete()
             Result.failure(e)
+        } finally {
+            stagedFile?.delete()
         }
+    }
+
+    private fun sanitizeGgufFileName(displayName: String): String? {
+        val leaf = displayName.substringAfterLast('/').substringAfterLast('\\').trim()
+        if (!leaf.endsWith(".gguf", ignoreCase = true)) return null
+        val stem = leaf.dropLast(5)
+            .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+            .trim('.', '_', '-')
+            .take(110)
+        return stem.takeIf { it.isNotBlank() }?.plus(".gguf")
+    }
+
+    private fun nextAvailableModelFile(safeFileName: String): File {
+        require(sanitizeGgufFileName(safeFileName) == safeFileName) {
+            "A sanitized GGUF filename is required."
+        }
+        val baseName = safeFileName.removeSuffix(".gguf")
+        var candidate = File(modelsDir, safeFileName)
+        var suffix = 2
+        while (candidate.exists()) {
+            candidate = File(modelsDir, "${baseName}_${suffix}.gguf")
+            suffix += 1
+        }
+        require(candidate.canonicalFile.parentFile == modelsDir.canonicalFile) {
+            "Model destination escaped the app-private models directory."
+        }
+        return candidate.canonicalFile
     }
 
     /** Size in bytes the source content provider declares for [uri], or null if unknown. */
