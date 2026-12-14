@@ -1,0 +1,139 @@
+name: Android build
+
+on:
+  push:
+    branches:
+      - main
+      - integration/pocketpal-llama-cpp
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android:
+    name: Android tests and APKs (arm64-v8a)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - name: Check out source and llama.cpp submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android NDK and CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+          ndk="$(grep -oP 'ndkVersionPinned = "\\K[^"]+' smollm/build.gradle.kts)"
+          echo "Installing Android NDK ${ndk}"
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-37" \
+            "build-tools;37.0.0" \
+            "ndk;${ndk}" \
+            "cmake;3.31.6" \
+            "platform-tools" >/dev/null
+          echo "ANDROID_NDK_VERSION=${ndk}" >> "$GITHUB_ENV"
+
+      - name: Install Khronos Vulkan and SPIR-V headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          newest_tag() {
+            git ls-remote --tags --refs "$1" "$2" |
+              sed 's#.*refs/tags/##' |
+              sort -V |
+              tail -n 1
+          }
+          vulkan_tag="$(newest_tag https://github.com/KhronosGroup/Vulkan-Headers.git 'v1.*')"
+          spirv_tag="$(newest_tag https://github.com/KhronosGroup/SPIRV-Headers.git 'vulkan-sdk-*')"
+          test -n "$vulkan_tag"
+          test -n "$spirv_tag"
+          echo "Vulkan-Headers: ${vulkan_tag}" >> "$GITHUB_STEP_SUMMARY"
+          echo "SPIRV-Headers: ${spirv_tag}" >> "$GITHUB_STEP_SUMMARY"
+
+          git clone --quiet --depth 1 --branch "$vulkan_tag" \
+            https://github.com/KhronosGroup/Vulkan-Headers.git
+          git clone --quiet --depth 1 --branch "$spirv_tag" \
+            https://github.com/KhronosGroup/SPIRV-Headers.git
+          cmake -S SPIRV-Headers -B SPIRV-Headers/build \
+            -DCMAKE_INSTALL_PREFIX=SPIRV-Headers/install
+          cmake --install SPIRV-Headers/build
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests and build debug/release APKs
+        run: |
+          ./gradlew \
+            :app:testDebugUnitTest \
+            :app:assembleDebug \
+            :app:assembleRelease \
+            --stacktrace
+
+      - name: Verify APK metadata and 16 KB native alignment
+        shell: bash
+        run: |
+          set -euo pipefail
+          apk="app/build/outputs/apk/release/app-release-unsigned.apk"
+          debug_apk="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$apk"
+          test -s "$debug_apk"
+
+          build_tools="${ANDROID_HOME}/build-tools/37.0.0"
+          package="$("${build_tools}/aapt" dump badging "$apk" | sed -n "s/^package: name='\\([^']*\\)'.*/\\1/p" | head -n 1)"
+          test "$package" = "com.worstpossibleuserlol.offlinellm"
+
+          if "${build_tools}/aapt" dump permissions "$apk" | grep -q 'android.permission.INTERNET'; then
+            echo "::error::Offline app must not declare INTERNET permission."
+            exit 1
+          fi
+
+          temp_dir="$(mktemp -d)"
+          trap 'rm -rf "$temp_dir"' EXIT
+          unzip -q "$apk" 'lib/arm64-v8a/*.so' -d "$temp_dir"
+          mapfile -t libraries < <(find "$temp_dir/lib/arm64-v8a" -type f -name '*.so' | sort)
+          test "${#libraries[@]}" -gt 0
+
+          readelf="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for library in "${libraries[@]}"; do
+            while read -r align; do
+              align_value=$((align))
+              if (( align_value < 16384 )); then
+                echo "::error::${library} has a LOAD segment aligned below 16 KB (${align})."
+                exit 1
+              fi
+            done < <("${readelf}" -lW "$library" | awk '$1 == "LOAD" { print $NF }')
+          done
+
+          "${build_tools}/zipalign" -c -P 16 -v 4 "$apk"
+          sha256sum "$debug_apk" "$apk" > app-build-sha256.txt
+          {
+            echo "Package: ${package}"
+            echo "ABIs: arm64-v8a"
+            echo "Release APK: ${apk}"
+            echo "SHA-256:"
+            cat app-build-sha256.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APKs and checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: OfflineLLM-Android-${{ github.sha }}
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/app-release-unsigned.apk
+            app-build-sha256.txt
+          if-no-files-found: error
+          retention-days: 14
