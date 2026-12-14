@@ -1,4 +1,4 @@
-import { rankDocumentsByEmbedding } from './VectorSearch';
+import { rankDocumentsHybrid } from './VectorSearch';
 import type { KeyValueStorage } from '../assistants/AssistantProfiles';
 
 export const KNOWLEDGE_BASE_STORAGE_KEY = '@offlinellm/knowledge-base/v1';
@@ -20,7 +20,7 @@ export type KnowledgeChunk = {
   embedding: number[];
   embeddingModelKey: string;
 };
-export type KnowledgeSearchResult = KnowledgeChunk & { score: number };
+export type KnowledgeSearchResult = KnowledgeChunk & { score: number; semanticScore: number; lexicalScore: number };
 export type TextEmbedder = (text: string) => Promise<number[]>;
 
 export type ChunkOptions = {
@@ -184,7 +184,8 @@ export class KnowledgeBaseStore {
       throw new Error('The active embedding model does not match this knowledge index.');
     }
     const queryVector = validateEmbedding(await this.embed(query));
-    const ranked = rankDocumentsByEmbedding(
+    const ranked = rankDocumentsHybrid(
+      query,
       queryVector,
       chunks.map((chunk) => ({
         id: chunk.id,
@@ -203,6 +204,8 @@ export class KnowledgeBaseStore {
       text: item.text,
       embedding: item.embedding,
       score: item.score,
+      semanticScore: item.semanticScore,
+      lexicalScore: item.lexicalScore,
       documentId: String(item.metadata?.documentId ?? ''),
       title: String(item.metadata?.title ?? ''),
       chunkIndex: Number(item.metadata?.chunkIndex ?? 0),
