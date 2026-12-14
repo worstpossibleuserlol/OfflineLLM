@@ -11,7 +11,7 @@ class GGUFReader : AutoCloseable {
         }
     }
 
-    private var nativeHandle: Long = 0L
+    @Volatile private var nativeHandle: Long = 0L
 
     suspend fun load(modelPath: String) = withContext(Dispatchers.IO) {
         require(modelPath.isNotBlank()) { "A GGUF model path is required." }
@@ -35,16 +35,17 @@ class GGUFReader : AutoCloseable {
         if (handle != 0L) freeNativeHandle(handle)
     }
 
-    fun getContextSize(): Long? {
-        check(nativeHandle != 0L) { "Use GGUFReader.load() to initialize the reader" }
-        val contextSize = getContextSize(nativeHandle)
-        return if (contextSize == -1L) null else contextSize
+    fun getContextSize(): Long? = synchronized(this) {
+        val handle = nativeHandle
+        check(handle != 0L) { "Use GGUFReader.load() to initialize the reader" }
+        val contextSize = getContextSize(handle)
+        if (contextSize == -1L) null else contextSize
     }
 
-    fun getChatTemplate(): String? {
-        check(nativeHandle != 0L) { "Use GGUFReader.load() to initialize the reader" }
-        val chatTemplate = getChatTemplate(nativeHandle)
-        return chatTemplate.ifEmpty { null }
+    fun getChatTemplate(): String? = synchronized(this) {
+        val handle = nativeHandle
+        check(handle != 0L) { "Use GGUFReader.load() to initialize the reader" }
+        getChatTemplate(handle).ifEmpty { null }
     }
 
     private external fun getGGUFContextNativeHandle(modelPath: String): Long
