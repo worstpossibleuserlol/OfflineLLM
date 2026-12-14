@@ -33,7 +33,7 @@ Java_com_worstpossibleuserlol_offlinellm_smollm_GGUFReader_getContextSize(
     }
 
     const char* architectureValue = gguf_get_val_str(context, architectureKeyId);
-    if (architectureValue == nullptr || architectureValue[0] == '\\0' ||
+    if (architectureValue == nullptr || architectureValue[0] == '\0' ||
         std::char_traits<char>::length(architectureValue) > 128) {
         return -1;
     }
