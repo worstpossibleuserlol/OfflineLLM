@@ -25,7 +25,6 @@ import com.worstpossibleuserlol.offlinellm.ui.navigation.Routes
 import com.worstpossibleuserlol.offlinellm.ui.theme.OfflineLLMTheme
 import com.worstpossibleuserlol.offlinellm.ui.theme.ThemeMode
 import com.worstpossibleuserlol.offlinellm.utils.BiometricHelper
-import com.worstpossibleuserlol.offlinellm.utils.SignatureVerifier
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
@@ -42,16 +41,7 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        if (!BuildConfig.DEBUG && !SignatureVerifier(this).isSignedByTrustedCert()) {
-            android.app.AlertDialog.Builder(this)
-                .setTitle("Unverified App")
-                .setMessage("This app has been modified or re-signed and cannot run to protect your data.")
-                .setCancelable(false)
-                .setPositiveButton("Exit") { _, _ -> finish() }
-                .show()
-            return
-        }
-
+        // This fork is signed with its own release key; upstream certificate pins are not valid here.
         authRequired = settingsRepository.biometricLock
         applyWindowSecurityToggles()
 
