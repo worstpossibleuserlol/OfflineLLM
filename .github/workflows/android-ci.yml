@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - integration/pocketpal-llama-cpp
+      - release/android-lifecycle
   pull_request:
   workflow_dispatch:
 
