@@ -236,8 +236,11 @@ export class HuggingFaceModelCatalog {
       }
       if (match[3] !== '*') totalBytes = Number(match[3]);
     } else if (response.status === 200) {
-      const length = Number(response.headers.get('content-length'));
-      if (Number.isSafeInteger(length) && length >= 0) totalBytes = length;
+      const rawLength = response.headers.get('content-length');
+      if (rawLength !== null && /^\\d+$/.test(rawLength.trim())) {
+        const length = Number(rawLength);
+        if (Number.isSafeInteger(length) && length > 0) totalBytes = length;
+      }
     }
 
     const initialBytes = response.status === 206 ? (state?.sizeBytes ?? 0) : 0;
