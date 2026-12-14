@@ -99,6 +99,8 @@ dependencies {
     // Hilt
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
+    // Hilt's processor needs the Kotlin 2.5 metadata parser for source symbols.
+    ksp(libs.kotlin.metadata.jvm)
     implementation(libs.hilt.lifecycle.viewmodel.compose)
 
     // Room
