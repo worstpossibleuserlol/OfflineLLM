@@ -46,7 +46,6 @@ function cloneJson<T>(value: T): T {
 
 function assertLocalReferences(schema: unknown): void {
   const stack: Array<{ value: unknown; depth: number }> = [{ value: schema, depth: 0 }];
-  const seen = new WeakSet<object>();
   let visited = 0;
 
   while (stack.length > 0) {
@@ -56,9 +55,6 @@ function assertLocalReferences(schema: unknown): void {
       throw new Error('Tool JSON Schema exceeds the supported complexity limits.');
     }
     if (typeof current.value !== 'object' || current.value === null) continue;
-    if (seen.has(current.value)) throw new Error('Tool JSON Schema must not contain cyclic object references.');
-    seen.add(current.value);
-
     if (Array.isArray(current.value)) {
       for (const item of current.value) stack.push({ value: item, depth: current.depth + 1 });
       continue;
@@ -162,7 +158,13 @@ export class SafeToolRegistry {
     if (!isPlainObject(call.arguments)) {
       throw new Error('Tool arguments must be a JSON object.');
     }
-    if (!registered.validate(call.arguments)) {
+    let jsonArguments: Record<string, unknown>;
+    try {
+      jsonArguments = cloneJson(call.arguments);
+    } catch {
+      throw new Error('Tool arguments must contain only serializable JSON values.');
+    }
+    if (!registered.validate(jsonArguments)) {
       const errors = (registered.validate.errors ?? []).slice(0, 8).map((error) => {
         const location = error.instancePath || '/';
         return location + ' ' + (error.message ?? 'does not satisfy the schema');
@@ -172,7 +174,7 @@ export class SafeToolRegistry {
 
     return {
       name: call.name,
-      arguments: cloneJson(call.arguments),
+      arguments: jsonArguments,
       requiresApproval: registered.definition.requiresApproval !== false,
     };
   }
