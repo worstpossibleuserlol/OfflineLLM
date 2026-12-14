@@ -1,4 +1,5 @@
 export * from './engine/types';
+export * from './chat/ChatHistoryStore';
 export * from './backends';
 export * from './assistants';
 export * from './tools/SafeToolRegistry';
