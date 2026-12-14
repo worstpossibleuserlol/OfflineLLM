@@ -38,12 +38,9 @@ jobs:
           set -euo pipefail
           ndk="$(awk -F'"' '/val ndkVersionPinned =/ { print $2; exit }' smollm/build.gradle.kts)"
           echo "Installing Android NDK ${ndk}"
-          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-37" \
-            "build-tools;37.0.0" \
-            "ndk;${ndk}" \
-            "cmake;3.31.6" \
-            "platform-tools" >/dev/null
+          sdkmanager="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$sdkmanager" --install "ndk;${ndk}"
           echo "ANDROID_NDK_VERSION=${ndk}" >> "$GITHUB_ENV"
 
       - name: Install Khronos Vulkan and SPIR-V headers
@@ -91,7 +88,8 @@ jobs:
           test -s "$apk"
           test -s "$debug_apk"
 
-          build_tools="${ANDROID_HOME}/build-tools/37.0.0"
+          build_tools="$(find "${ANDROID_HOME}/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)"
+          test -n "$build_tools"
           package="$("${build_tools}/aapt" dump badging "$apk" | sed -n "s/^package: name='\\([^']*\\)'.*/\\1/p" | head -n 1)"
           test "$package" = "com.worstpossibleuserlol.offlinellm"
 
